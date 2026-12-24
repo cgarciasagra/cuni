@@ -58,7 +58,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Compilar APK (release: no depurable, así nadie puede leer los datos de la app por USB)
+      - name: "Compilar APK (release, no depurable: nadie puede leer los datos de la app por USB)"
         run: gradle :app:assembleRelease :app:assembleDebug -PbuildNumber=$BUILD_NO --stacktrace
 
       - name: APK de prueba (instrumentación en emulador)
