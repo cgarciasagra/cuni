@@ -562,6 +562,11 @@ class FullSystemTest {
         val mal = A.answer(ctx, "¿Qué edad tiene Mirda Ledrad?").spokenText
         qa("INFO nombre_mal_escrito=$mal")
         check("nombre_mal_escrito_se_encuentra", mal.contains("Mirtha Legrand") && mal.contains("años"), mal)
+        // "¿Qué dije hace 5 minutos?"
+        com.memoriaos.query.VoiceAssistant.noteOwner("Mañana tengo que llevar el auto al taller", System.currentTimeMillis() - 5 * 60_000L)
+        val hace = A.answer(ctx, "¿Qué dije hace 5 minutos?").spokenText
+        qa("INFO hace5=$hace")
+        check("que_dije_hace_5_minutos", hace.contains("taller"), hace)
         // El botón «Hablar con Cuni» responde en su propia pantalla, para órdenes y preguntas.
         val btn1 = com.memoriaos.query.AskRouter.handle(ctx, "tomé la pastilla").text
         val btn2 = com.memoriaos.query.AskRouter.handle(ctx, "¿tomé la pastilla?").text

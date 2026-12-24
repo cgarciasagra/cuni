@@ -37,6 +37,7 @@ object Assistant {
                 return QueryResult.Text("¡Mucho gusto, $nm! Desde ahora te llamo así.")
             }
         SmallTalk.answer(ctx, text)?.let { return QueryResult.Text(it) }
+        VoiceAssistant.saidAgo(ctx, text)?.let { return QueryResult.Text(it) }
         SelfReport.answer(ctx, text)?.let { a ->
             if (a.startsWith("Anotado")) com.memoriaos.work.FamilyAlert.cancel(ctx, null)
             return QueryResult.Text(a)
@@ -80,8 +81,45 @@ object VoiceAssistant {
         val t = text.trim()
         if (t.isBlank() || reLost.containsMatchIn(TextNorm.normalize(t))) return
         recent.addLast(at to t)
-        val cut = System.currentTimeMillis() - 10 * 60_000L
-        while (recent.isNotEmpty() && (recent.first.first < cut || recent.size > 30)) recent.removeFirst()
+        val cut = System.currentTimeMillis() - 90 * 60_000L
+        while (recent.isNotEmpty() && (recent.first.first < cut || recent.size > 200)) recent.removeFirst()
+    }
+
+    private val reAgo = Regex("""\b(?:que|de que)\s+(?:dije|hable|estuve diciendo|estuve hablando|hablaba|decia|dijimos|hablamos|estabamos hablando)\b.*?\b(?:hace\s+(\d+|un|una|uno|dos|tres|cuatro|cinco|diez|quince|veinte|media)\s*(minutos?|min|horas?|rato|ratito)|(recien|hace poco|hace un rato|hace un ratito))""")
+    private val nums = mapOf("un" to 1, "una" to 1, "uno" to 1, "dos" to 2, "tres" to 3, "cuatro" to 4, "cinco" to 5, "diez" to 10, "quince" to 15, "veinte" to 20, "media" to 30)
+
+    /** "¿Qué dije hace 5 minutos?" / "¿de qué hablamos hace un rato?": lo tuyo de ese momento (memoria reciente + charlas ya transcriptas). */
+    suspend fun saidAgo(ctx: Context, question: String): String? {
+        val n = TextNorm.normalize(question).replace(Regex("[^a-z0-9ñ ]"), " ").replace(Regex("\\s+"), " ")
+        val m = reAgo.find(n) ?: return null
+        val minutes = when {
+            m.groupValues[3].isNotEmpty() -> 10
+            m.groupValues[2].startsWith("rat") -> 15
+            else -> {
+                val q = m.groupValues[1].toIntOrNull() ?: nums[m.groupValues[1]] ?: 5
+                if (m.groupValues[2].startsWith("h")) (if (m.groupValues[1] == "media") 30 else q * 60) else q
+            }
+        }
+        val now = System.currentTimeMillis()
+        val from = now - (minutes + 3) * 60_000L
+        val to = now - maxOf(0, minutes - 3) * 60_000L
+        val lines = ArrayList<Pair<Long, String>>()
+        synchronized(this) { recent.filter { it.first in from..to }.forEach { lines += it } }
+        // Charlas ya transcriptas de ese rato.
+        runCatching {
+            ctx.graph.db.episodes().between(from - 3_600_000L, to).forEach { ep ->
+                com.memoriaos.nlp.SegmentLine.fromJson(ep.segmentsJson).filter { it.isOwner }.forEach { l ->
+                    val at = ep.startedAt + l.startMs
+                    if (at in from..to && lines.none { TextNorm.jaccard(it.second, l.text) >= 0.6 }) lines += at to l.text
+                }
+            }
+        }
+        val said = lines.sortedBy { it.first }.map { it.second }
+            .filterNot { com.memoriaos.nlp.VoiceCommands.parse(it, requireWake = true) != null }.takeLast(4)
+        val label = if (minutes >= 60) "hace ${minutes / 60} hora${if (minutes >= 120) "s" else ""}" else "hace unos $minutes minutos"
+        if (said.isEmpty()) return "No tengo nada tuyo de $label. Puede que no te haya escuchado en ese momento, o que esa charla todavía se esté transcribiendo."
+        return "$label dijiste: " + said.joinToString(" ") { "«${it.trim().trimEnd('.')}»." }
+            .replaceFirstChar { it.uppercase() }.let { it.replaceFirstChar { c -> c.uppercase() } }
     }
 
     @Synchronized fun lostThread(question: String): String? {
