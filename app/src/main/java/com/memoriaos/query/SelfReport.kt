@@ -145,7 +145,9 @@ object SelfReport {
             else "${hey}sí: $what hoy ${times.size} veces, a las ${times.joinToString(", ")}.".replaceFirstChar { it.uppercase() }
         }
         // Si es una rutina marcada con la alarma, también cuenta.
-        DidIt.answer(ctx, "ya ${text.trim()}")?.takeIf { it.startsWith("Sí") }?.let { return it }
+        // Si es una rutina con alarma (o no hay nada dicho), la respuesta de la rutina es la más completa.
+        val core = text.trim().replace(Regex("^[¿¡\\s]*(?:cuni,?\\s*)?(?:ya\\s+)?", RegexOption.IGNORE_CASE), "").trimEnd('?', '.', ' ')
+        DidIt.answer(ctx, "ya $core hoy")?.let { d -> if (d.startsWith("Sí") || hits.isEmpty()) return d }
         val last = hits.lastOrNull()?.let { Instant.ofEpochMilli(it.at).atZone(z()) }
         val prev = last?.let { l ->
             val d = java.time.temporal.ChronoUnit.DAYS.between(l.toLocalDate(), today)

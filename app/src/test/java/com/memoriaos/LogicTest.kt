@@ -196,8 +196,8 @@ class LogicTest {
 
     @Test fun wakeVariants() {
         val V = com.memoriaos.nlp.VoiceCommands
-        assertTrue(V.parse("Memorias, ¿qué hora es?", true) is V.Command.Ask)
-        assertTrue(V.parse("Memoria equis, decime la hora", true) is V.Command.Ask)
+        assertTrue(V.parse("Memorias, ¿qué hora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
+        assertTrue(V.parse("Memoria equis, decime la hora", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
         assertEquals(null, V.parse("Tengo memorias de mi infancia", true))
         assertEquals(null, V.parse("Memoria, ¿qué hora es?", true))
         assertEquals(null, V.parse("tengo memoria de elefante", true))
@@ -217,23 +217,23 @@ class LogicTest {
 
     @Test fun cuniWakeWord() {
         val V = com.memoriaos.nlp.VoiceCommands
-        assertTrue(V.parse("Cuni, ¿qué hora es?", true) is V.Command.Ask)
-        assertTrue(V.parse("Kuni, recordame mañana a las 9 llamar a Juan", true) is V.Command.Reminder)
-        assertTrue(V.parse("Che Cuny, decime la hora", true) is V.Command.Ask)
-        assertEquals(V.Command.StopPerson(null, false), V.parse("listo Cuni.", true))
+        assertTrue(V.parse("Cuni, ¿qué hora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
+        assertTrue(V.parse("Kuni, recordame mañana a las 9 llamar a Juan", true) is com.memoriaos.nlp.VoiceCommands.Command.Reminder)
+        assertTrue(V.parse("Che Cuny, decime la hora", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
+        assertEquals(com.memoriaos.nlp.VoiceCommands.Command.StopPerson(null, false), V.parse("listo Cuni.", true))
         assertTrue(V.isOnlyWake("Cuni.")); assertTrue(V.isOnlyWake("¿Kuni?"))
         assertEquals(null, V.parse("Coni vino ayer a casa", true))
         assertEquals(null, V.parse("Pusimos la cuna del bebé", true))
-        assertTrue(V.parse("Memoriax, ¿qué hora es?", true) is V.Command.Ask)   // el nombre anterior sigue andando
+        assertTrue(V.parse("Memoriax, ¿qué hora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)   // el nombre anterior sigue andando
     }
 
     @Test fun selfReports() {
         val S = com.memoriaos.query.SelfReport
-        assertEquals(S.Kind.STATEMENT, S.parse("Tomé la pastilla.")?.kind)
+        assertEquals(com.memoriaos.query.SelfReport.Kind.STATEMENT, S.parse("Tomé la pastilla.")?.kind)
         assertEquals("tomaste la pastilla", S.parse("Cuni, tomé la pastilla")?.youDid)
-        assertEquals(S.Kind.QUESTION, S.parse("No me acuerdo si tomé la pastilla")?.kind)
-        assertEquals(S.Kind.QUESTION, S.parse("¿Cerré la puerta?")?.kind)
-        assertEquals(S.Kind.AMBIGUOUS, S.parse("Ya tomé la pastilla")?.kind)   // nunca se anota sola
+        assertEquals(com.memoriaos.query.SelfReport.Kind.QUESTION, S.parse("No me acuerdo si tomé la pastilla")?.kind)
+        assertEquals(com.memoriaos.query.SelfReport.Kind.QUESTION, S.parse("¿Cerré la puerta?")?.kind)
+        assertEquals(com.memoriaos.query.SelfReport.Kind.AMBIGUOUS, S.parse("Ya tomé la pastilla")?.kind)   // nunca se anota sola
         assertEquals(null, S.parse("Ayer tomé un café con Juan."))
         assertEquals(null, S.parse("¿Qué hablé con Juan?"))
         assertEquals(null, S.parse("¿Dónde dejé las llaves?"))

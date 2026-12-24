@@ -530,17 +530,18 @@ class FullSystemTest {
         check("lo_que_escuche_registra", logged != null && logged.outcome.startsWith("Pregunta") && logged.sttMs in 1..60_000, logged)
         // Gente mayor: "Tomé la pastilla" y después "no me acuerdo si tomé la pastilla". Con su nombre.
         g.settings.ownerName = "Carlos"
-        val before = com.memoriaos.query.SelfReport.all(ctx).size
+        val reportsBefore = com.memoriaos.query.SelfReport.all(ctx).size
         val dijo = A.answer(ctx, "Tomé la pastilla de la presión.").spokenText
         val amb = A.answer(ctx, "Ya tomé la pastilla").spokenText   // ambiguo: no se anota de nuevo
         val preg = A.answer(ctx, "No me acuerdo si tomé el remedio").spokenText
         qa("INFO pastilla: $dijo | $amb | $preg")
         check("pastilla_anotada", dijo.startsWith("Anotado, Carlos") && dijo.contains("tomaste la pastilla"), dijo)
         check("pastilla_recordada_con_hora", preg.contains("Carlos") && preg.contains("tomaste") && Regex("\\d{1,2}:\\d{2}").containsMatchIn(preg), preg)
-        check("pastilla_ambigua_no_anota", com.memoriaos.query.SelfReport.all(ctx).size == before + 1, com.memoriaos.query.SelfReport.all(ctx).size - before)
+        check("pastilla_ambigua_no_anota", com.memoriaos.query.SelfReport.all(ctx).size == reportsBefore + 1, com.memoriaos.query.SelfReport.all(ctx).size - reportsBefore)
         val nombre = A.answer(ctx, "Me llamo Ana María").spokenText
         check("nombre_por_voz", g.settings.ownerName == "Ana María" && nombre.contains("Ana María"), nombre)
         g.settings.ownerName = ""
+        g.settings.selfReportsJson = "[]"   // que no afecte la prueba de la rutina de más abajo
         // Cuidado: "ayuda" llama a la persona de confianza (con confirmación), crisis → ayuda profesional, "estoy bien" cancela.
         g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
         val ayuda = A.answer(ctx, "Ayuda").spokenText
