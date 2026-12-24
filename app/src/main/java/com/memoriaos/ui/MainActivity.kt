@@ -1,6 +1,7 @@
 package com.memoriaos.ui
 
 import android.Manifest
+import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
@@ -99,6 +100,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_RESUME_CAPTURE = "resume_capture"
         const val EXTRA_QUICK_NOTE = "quick_note"
         const val EXTRA_EPISODE = "episode"
+        /** Lo dicho en "Hablar con Cuni": se responde en voz alta y en pantalla. */
+        const val EXTRA_ASK = "ask"
     }
 
     internal val tab = mutableStateOf("inicio")
@@ -169,6 +172,14 @@ class MainActivity : ComponentActivity() {
         runCatching { com.memoriaos.work.MorningBriefing.schedule(this) }
         if (graph.settings.voiceNotesTree != null) runCatching { com.memoriaos.work.VoiceNotesWorker.schedulePeriodic(this) }
         if (graph.settings.familyAlerts) runCatching { com.memoriaos.work.FamilyAlert.schedule(this) }
+        // El reconocedor de Google necesita el castellano sin internet: si falta, se pide bajarlo una vez.
+        lifecycleScope.launch {
+            if (com.memoriaos.stt.GoogleStt.prepare(this@MainActivity) == com.memoriaos.stt.GoogleStt.State.NEEDS_DOWNLOAD &&
+                !prefs.getBoolean("google_es_requested", false)) {
+                prefs.edit().putBoolean("google_es_requested", true).apply()
+                com.memoriaos.stt.GoogleStt.downloadLanguage(this@MainActivity)
+            }
+        }
         setContent {
             MemorianTheme {
                 when {
@@ -198,6 +209,11 @@ class MainActivity : ComponentActivity() {
         }
         i.getLongExtra(EXTRA_EPISODE, -1L).takeIf { it >= 0 }?.let { openEpisode.value = it; tab.value = "charlas" }
         if (i.getBooleanExtra(EXTRA_RESUME_CAPTURE, false)) MemoryForegroundService.start(this)
+        i.getStringExtra(EXTRA_ASK)?.takeIf { it.isNotBlank() }?.let { q ->
+            i.removeExtra(EXTRA_ASK)
+            tab.value = "inicio"; showGuide.value = false
+            ask(q, speak = true)
+        }
         if (i.getBooleanExtra(EXTRA_QUICK_NOTE, false)) startQuickNote()
     }
 
@@ -397,6 +413,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item { HeroStatus(ui.running, ui.state, ui.error, ui.forcedUntil) }
+            item {
+                // La entrada que nunca falla: tocar y hablar (sin decir «Cuni»). Grande y clara para la gente mayor.
+                Button(onClick = { startActivity(Intent(this@MainActivity, ListenActivity::class.java)) },
+                    modifier = Modifier.fillMaxWidth().height(72.dp), shape = RoundedCornerShape(22.dp)) {
+                    Icon(painterResource(R.drawable.ic_mic), null, Modifier.size(30.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Hablar con Cuni", fontSize = 22.sp)
+                }
+            }
             if (graph.settings.alarmReminders && !com.memoriaos.work.AlarmRingService.fullScreenAllowed(this@MainActivity)) item {
                 MCard(onClick = { runCatching { startActivity(com.memoriaos.work.AlarmRingService.fullScreenSettingsIntent(this@MainActivity)) } },
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f), padding = 14.dp) {

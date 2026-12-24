@@ -37,6 +37,8 @@ object WhisperNative {
 /** whisper.cpp local (MIT). Un contexto por worker; se libera al terminar para devolver ~150–400 MB de RAM. */
 class WhisperCppStt private constructor(private var handle: Long, private val threads: Int, model: File) : SpeechToText {
     override val name = "whisper.cpp/${model.name}"
+    /** true = charlas (calidad). El detector de órdenes lo pone en false (rapidez). */
+    @Volatile var quality: Boolean = true
 
     override suspend fun transcribe(pcm16k: FloatArray): String = withContext(Dispatchers.Default) {
         if (pcm16k.size < 8_000) return@withContext ""          // <0.5 s: Whisper alucina con clips mínimos
@@ -62,7 +64,8 @@ class WhisperCppStt private constructor(private var handle: Long, private val th
         val seconds = total / 16_000.0
         // Ventana del encoder a medida en audio corto (50 posiciones por segundo + margen); 0 = completa (30 s).
         // Nunca menos de 512 (~10 s): por debajo Whisper empieza a repetir y deformar palabras (medido).
-        val audioCtx = if (seconds < 20) minOf(1500, maxOf(512, (seconds * 50).toInt() + 128)) else 0
+        // Charlas: modo calidad (-1). Órdenes por Whisper (sólo si no hay reconocedor de Google): rápido.
+        val audioCtx = if (quality) -1 else if (seconds < 20) minOf(1500, maxOf(512, (seconds * 50).toInt() + 128)) else 0
         val raw = String(WhisperNative.nativeTranscribeTimed(handle, joined, "es", threads, audioCtx, prompt), Charsets.UTF_8)
         val texts = Array(items.size) { StringBuilder() }
         for (line in raw.lines()) {

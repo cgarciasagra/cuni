@@ -32,7 +32,8 @@ Java_com_memoriaos_stt_WhisperNative_nativeTranscribe(JNIEnv *env, jclass, jlong
     std::string langStr(lang);
     env->ReleaseStringUTFChars(language, lang);
 
-    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    // Charlas (en segundo plano): calidad antes que velocidad. 5 alternativas y reintento si sale trabado.
+    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
     p.print_realtime = false;
     p.print_progress = false;
     p.print_timestamps = false;
@@ -42,7 +43,11 @@ Java_com_memoriaos_stt_WhisperNative_nativeTranscribe(JNIEnv *env, jclass, jlong
     p.n_threads = threads;
     p.no_context = true;       // cada segmento VAD es independiente: evita "arrastre" de alucinaciones
     p.suppress_blank = true;
-    p.temperature_inc = 0.0f;  // sin fallback de temperatura: más rápido y menos alucinación
+    p.beam_search.beam_size = 5;
+    p.greedy.best_of = 5;
+    p.temperature_inc = 0.2f;
+    p.entropy_thold = 2.4f;
+    p.logprob_thold = -1.0f;
 
     jsize n = env->GetArrayLength(samples);
     jfloat *data = env->GetFloatArrayElements(samples, nullptr);
@@ -77,7 +82,10 @@ Java_com_memoriaos_stt_WhisperNative_nativeTranscribeTimed(JNIEnv *env, jclass, 
     std::string langStr(lang);
     env->ReleaseStringUTFChars(language, lang);
 
-    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    // audioCtx == -1 → MODO CALIDAD (charlas, en segundo plano): ventana completa, búsqueda con 5 alternativas
+    // y reintento con temperatura si sale trabado/repetido. Más lento, pero transcribe mucho mejor.
+    const bool quality = audioCtx == -1;
+    whisper_full_params p = whisper_full_default_params(quality ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
     p.print_realtime = false;
     p.print_progress = false;
     p.print_timestamps = false;
@@ -88,8 +96,16 @@ Java_com_memoriaos_stt_WhisperNative_nativeTranscribeTimed(JNIEnv *env, jclass, 
     p.no_context = true;
     p.no_timestamps = false;
     p.suppress_blank = true;
-    p.temperature_inc = 0.0f;
-    if (audioCtx > 0) p.audio_ctx = audioCtx;
+    if (quality) {
+        p.beam_search.beam_size = 5;
+        p.greedy.best_of = 5;
+        p.temperature_inc = 0.2f;
+        p.entropy_thold = 2.4f;
+        p.logprob_thold = -1.0f;
+    } else {
+        p.temperature_inc = 0.0f;
+        if (audioCtx > 0) p.audio_ctx = audioCtx;
+    }
     std::string promptStr;
     if (prompt != nullptr) {
         const char *pr = env->GetStringUTFChars(prompt, nullptr);

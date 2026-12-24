@@ -1,6 +1,7 @@
 package com.memoriaos.ui
 
 import android.Manifest
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import android.content.Intent
 import android.net.Uri
@@ -402,6 +403,26 @@ internal fun MainActivity.SettingsScreen() {
         item {
             SectionLabel("Lo que escuché (órdenes)")
             val heard by com.memoriaos.service.CommandLog.entries.collectAsState()
+            // Qué reconocedor entiende tus órdenes: el de Google del teléfono (lo mejor) o Whisper.
+            var gState by remember { mutableStateOf(com.memoriaos.stt.GoogleStt.state) }
+            val gScope = rememberCoroutineScope()
+            LaunchedEffect(Unit) { gState = com.memoriaos.stt.GoogleStt.prepare(this@SettingsScreen) }
+            MCard {
+                Text(when (gState) {
+                    com.memoriaos.stt.GoogleStt.State.READY -> "✅ Tus órdenes las entiende el reconocedor de Google del teléfono, sin internet (${com.memoriaos.stt.GoogleStt.language})."
+                    com.memoriaos.stt.GoogleStt.State.NEEDS_DOWNLOAD -> "⚠️ Falta bajar el castellano para el reconocedor de Google. Con eso Cuni te entiende mucho mejor."
+                    com.memoriaos.stt.GoogleStt.State.UNAVAILABLE -> "Este teléfono no tiene el reconocedor de Google sin internet (necesita Android 13 o más). Cuni usa su propio reconocedor" +
+                        (if (s.cloudflareAccountId.isNotBlank()) " y Cloudflare para afinar las órdenes." else "; cargá Cloudflare para que entienda mejor las órdenes.")
+                    else -> "Revisando el reconocedor de voz…"
+                }, style = MaterialTheme.typography.bodyMedium)
+                if (gState == com.memoriaos.stt.GoogleStt.State.NEEDS_DOWNLOAD) Button(onClick = {
+                    gScope.launch {
+                        com.memoriaos.stt.GoogleStt.downloadLanguage(this@SettingsScreen)
+                        toast("Se está bajando el castellano. Tarda unos minutos con Wi-Fi.")
+                    }
+                }, modifier = Modifier.padding(top = 8.dp)) { Text("Bajar el castellano") }
+            }
+            Spacer(Modifier.height(8.dp))
             MCard {
                 if (heard.isEmpty()) Text("Todavía nada en los últimos 30 minutos. Decí, por ejemplo, «Cuni, ¿qué hora es?» con la escucha activa y acá vas a ver qué entendí y cuánto tardé.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

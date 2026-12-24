@@ -100,6 +100,20 @@ object SelfReport {
         }
     }.getOrDefault(emptyList())
 
+    @Volatile private var lastSpokenRecordAt = 0L
+
+    /** "No, te lo preguntaba": deshace lo último anotado con confirmación hablada (30 s). */
+    fun undoLast(ctx: Context): Boolean {
+        val at = lastSpokenRecordAt
+        if (at == 0L || System.currentTimeMillis() - at > 30_000) return false
+        lastSpokenRecordAt = 0L
+        val list = all(ctx).filterNot { it.at == at }
+        val a = JSONArray()
+        list.forEach { d -> a.put(JSONObject().put("at", d.at).put("v", d.verb).put("o", JSONArray(d.obj.toList())).put("t", d.text)) }
+        ctx.graph.settings.selfReportsJson = a.toString()
+        return true
+    }
+
     fun record(ctx: Context, p: Parsed, text: String, at: Long = System.currentTimeMillis()) {
         val cut = at - 21L * 86_400_000
         val list = (all(ctx) + Done(at, p.verb, p.obj, text.trim())).filter { it.at >= cut }.takeLast(300)
@@ -131,9 +145,12 @@ object SelfReport {
         val now = System.currentTimeMillis()
         val what = p.youDid
         if (p.kind == Kind.STATEMENT) {
-            record(ctx, p, text)
+            record(ctx, p, text, now)
+            lastSpokenRecordAt = now
             linkRoutine(ctx, p)
-            return "Anotado${name?.let { ", $it" } ?: ""}: $what a las ${fmt.format(Instant.ofEpochMilli(now).atZone(z()))}."
+            // Sin signos de pregunta (el reconocedor no siempre los pone): se puede deshacer con "no".
+            val undo = if (!text.contains('.') && !text.contains('?')) " Si me lo estabas preguntando, decime «no»." else ""
+            return "Anotado${name?.let { ", $it" } ?: ""}: $what a las ${fmt.format(Instant.ofEpochMilli(now).atZone(z()))}.$undo"
         }
         val today = LocalDate.now(z())
         val hits = all(ctx).filter { matches(it, p) }.sortedBy { it.at }

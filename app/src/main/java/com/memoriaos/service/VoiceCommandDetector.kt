@@ -1,6 +1,7 @@
 package com.memoriaos.service
 
 import com.memoriaos.stt.SttFactory
+import com.memoriaos.stt.GoogleStt
 import com.memoriaos.stt.CloudflareStt
 
 import android.content.Context
@@ -73,7 +74,7 @@ class VoiceCommandDetector(
         usingBase = base != null
         // Una orden es corta y esporádica: se usan más núcleos para contestar rápido (la captura no se frena: va en otro hilo).
         val cores = Runtime.getRuntime().availableProcessors()
-        return WhisperCppStt.load(model, threads = if (cores >= 8) 4 else if (cores >= 4) 3 else 2)?.also { stt = it }
+        return WhisperCppStt.load(model, threads = if (cores >= 8) 4 else if (cores >= 4) 3 else 2)?.also { it.quality = false; stt = it }
     }
 
     /** Carga el modelo apenas arranca la escucha: el primer "recordame" no paga ~1 s de carga. */
@@ -170,17 +171,23 @@ class VoiceCommandDetector(
         val g = ctx.graph
         // Modelo base: con la pista de vocabulario reconoce "recordame" sin inventar comandos (medido con
         // frases positivas y negativas). Tiny queda de respaldo y SIN pista, porque con pista alucina el comando.
-        val s = ensureLoaded() ?: return
-        val prompt = if (usingBase) PROMPT else null
-        // Voz lejana o baja: se lleva a un volumen parejo antes de reconocer (Whisper se equivoca mucho con audio bajo).
+        // Voz lejana o baja: se lleva a un volumen parejo antes de reconocer.
         val pcm = normalizeGain(samples)
-        var text = runCatching { runBlocking { s.transcribeBatch(listOf(pcm), prompt).firstOrNull().orEmpty() } }.getOrDefault("")
+        // 1º el reconocedor de Google del teléfono (preciso, rápido y sin internet); si no está, Whisper.
+        var engine = "Google"
+        var text = runCatching { runBlocking { GoogleStt.transcribe(ctx, pcm) } }.getOrNull().orEmpty()
+        if (text.isBlank()) {
+            engine = "Whisper"
+            val s = ensureLoaded() ?: return
+            val prompt = if (usingBase) PROMPT else null
+            text = runCatching { runBlocking { s.transcribeBatch(listOf(pcm), prompt).firstOrNull().orEmpty() } }.getOrDefault("")
+        }
         // Cuándo EMPEZASTE a decir la frase (no cuándo terminó de transcribirse): en un teléfono lento no se pierde.
         val startWall = endedAt - samples.size / 16L - MAX_GAP_MS
         // Segunda pasada precisa: si parece una orden ("Cuni…", algo parecido, o justo después de "Te escucho"),
         // el MISMO audio se reconoce con Whisper Large de Cloudflare (si lo cargaste y hay internet). Sólo viajan las órdenes.
         var precise = false
-        if (text.isNotBlank() && (VoiceCommands.mentionsWake(text) || VoiceCommands.maybeWake(text) || inWake(startWall)) &&
+        if (engine == "Whisper" && text.isNotBlank() && (VoiceCommands.mentionsWake(text) || VoiceCommands.maybeWake(text) || inWake(startWall)) &&
             g.settings.cloudflareAccountId.isNotBlank() && g.secrets.has(SttFactory.TOKEN_KEY) && SttFactory.online(ctx)) {
             val better = runCatching {
                 runBlocking { kotlinx.coroutines.withTimeoutOrNull(7_000) {
@@ -192,7 +199,7 @@ class VoiceCommandDetector(
         val sttMs = System.currentTimeMillis() - endedAt
         val audioMs = samples.size / 16L
         fun log(t: String, outcome: String) = CommandLog.add(CommandLog.Entry(0, System.currentTimeMillis(), audioMs, sim, trusted, t,
-            outcome + if (precise) " · reconocido con Cloudflare" else "", sttMs, endedAtWall = endedAt))
+            outcome + (if (precise) " · reconocido con Cloudflare" else " · $engine"), sttMs, endedAtWall = endedAt))
         if (text.isBlank() || VoiceCommands.looksLikePromptEcho(text)) { if (trusted) log("(no se entendió)", "Nada"); return }
         val requireWake = g.settings.requireWakeWord || !trusted
         var cmd = VoiceCommands.parse(text, requireWake)

@@ -140,6 +140,10 @@ object VoiceAssistant {
     suspend fun onUtterance(ctx: Context, text: String, spokenAt: Long = System.currentTimeMillis()): Boolean {
         // Sin repetir «Cuni»: "sí" a "¿Llamo a Laura?", "estoy bien" ante un aviso, y la charla en curso.
         if (com.memoriaos.work.CallHelper.onReply(ctx, text)) return true
+        if (Regex("""^\W*(?:no|no no|era una pregunta|te lo preguntaba|borralo|borra eso)\W*$""", RegexOption.IGNORE_CASE).matches(text.trim()) &&
+            SelfReport.undoLast(ctx)) {
+            reply(ctx, "Perdón, lo borré. ¿Me lo preguntabas? Decime «Cuni, ¿tomé…?» y te digo lo que tengo anotado."); return true
+        }
         if (ctx.graph.settings.pendingAlert.isNotBlank() && com.memoriaos.work.FamilyAlert.isOk(text)) {
             com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { reply(ctx, it) }; return true
         }
