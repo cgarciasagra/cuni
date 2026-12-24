@@ -562,6 +562,15 @@ class FullSystemTest {
         val mal = A.answer(ctx, "¿Qué edad tiene Mirda Ledrad?").spokenText
         qa("INFO nombre_mal_escrito=$mal")
         check("nombre_mal_escrito_se_encuentra", mal.contains("Mirtha Legrand") && mal.contains("años"), mal)
+        // El botón «Hablar con Cuni» responde en su propia pantalla, para órdenes y preguntas.
+        val btn1 = com.memoriaos.query.AskRouter.handle(ctx, "tomé la pastilla").text
+        val btn2 = com.memoriaos.query.AskRouter.handle(ctx, "¿tomé la pastilla?").text
+        val btn3 = com.memoriaos.query.AskRouter.handle(ctx, "qué hora es").text
+        qa("INFO boton: $btn1 | $btn2 | $btn3")
+        check("boton_anota_pastilla", btn1.startsWith("Anotado"), btn1)
+        check("boton_pregunta_pastilla", btn2.contains("tomaste"), btn2)
+        check("boton_hora", btn3.startsWith("Son las") || btn3.startsWith("Es la"), btn3)
+        g.settings.selfReportsJson = "[]"
         // Trato cotidiano: nunca "no encontré nada sobre me escuchás".
         val oye = A.answer(ctx, "¿Me escuchás?").spokenText
         val hola = A.answer(ctx, "Hola, Cuni").spokenText

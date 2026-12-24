@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.memoriaos.graph
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.memoriaos.ui.theme.MemorianTheme
 import com.memoriaos.service.MemoryForegroundService
 
@@ -55,6 +57,7 @@ class ListenActivity : ComponentActivity() {
     private val heard = mutableStateOf("")
     private val status = mutableStateOf("Te escucho…")
     private val level = mutableStateOf(0f)
+    private val answer = mutableStateOf<String?>(null)
     private var recognizer: SpeechRecognizer? = null
     private var done = false
 
@@ -75,8 +78,18 @@ class ListenActivity : ComponentActivity() {
                         Spacer(Modifier.height(16.dp))
                         Text(heard.value.ifBlank { "Decime lo que necesites.\nPor ejemplo: «¿Tomé la pastilla?»" }, fontSize = 22.sp,
                             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
+                        answer.value?.let { a ->
+                            Spacer(Modifier.height(24.dp))
+                            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)) {
+                                Text(a, fontSize = 24.sp, lineHeight = 32.sp, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center)
+                            }
+                        }
                         Spacer(Modifier.height(36.dp))
-                        TextButton(onClick = { finishQuietly() }) { Text("Cancelar", fontSize = 20.sp) }
+                        if (answer.value != null) {
+                            androidx.compose.material3.Button(onClick = { answer.value = null; heard.value = ""; retried = false; status.value = "Te escucho…"; start() },
+                                modifier = Modifier.fillMaxWidth().height(64.dp)) { Text("Preguntar otra cosa", fontSize = 20.sp) }
+                            TextButton(onClick = { finishQuietly() }) { Text("Listo", fontSize = 20.sp) }
+                        } else TextButton(onClick = { finishQuietly() }) { Text("Cancelar", fontSize = 20.sp) }
                     }
                 }
             }
@@ -134,13 +147,26 @@ class ListenActivity : ComponentActivity() {
         window.decorView.postDelayed({ start() }, 2_400)
     }
 
-    /** Lo entendido va a Inicio, que lo responde en voz alta y en pantalla (sirve para todo: órdenes y preguntas). */
+    /** Se responde acá mismo, en grande y en voz alta. Sólo un mensaje de WhatsApp/mail necesita abrir la app. */
     private fun deliver(text: String) {
         done = true
-        heard.value = text
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra(MainActivity.EXTRA_ASK, text))
-        finishQuietly()
+        heard.value = "«$text»"
+        status.value = "Pensando…"
+        recognizer?.destroy(); recognizer = null
+        val started = System.currentTimeMillis()
+        lifecycleScope.launch {
+            val r = com.memoriaos.query.AskRouter.handle(this@ListenActivity, text)
+            com.memoriaos.service.CommandLog.add(com.memoriaos.service.CommandLog.Entry(0, System.currentTimeMillis(), 0, 1f, true, text,
+                "Botón «Hablar con Cuni»", 0, answer = r.text, totalMs = System.currentTimeMillis() - started, endedAtWall = started))
+            if (r.needsApp) {
+                startActivity(Intent(this@ListenActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(MainActivity.EXTRA_ASK, text))
+                finishQuietly(); return@launch
+            }
+            status.value = "Cuni"
+            answer.value = r.text
+            if (r.speak && !graph.tts.speakAndWait(r.text)) status.value = "No pude hablar: revisá el volumen del teléfono"
+        }
     }
 
     private fun finishQuietly() {

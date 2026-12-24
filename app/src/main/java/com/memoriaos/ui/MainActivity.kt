@@ -265,7 +265,7 @@ class MainActivity : ComponentActivity() {
                 queryAnswer.value = "Anotado: ${cmd.text}"; return
             }
             com.memoriaos.nlp.VoiceCommands.Command.Parked -> {
-                lifecycleScope.launch { queryAnswer.value = com.memoriaos.query.Parking.park(this@MainActivity) }; return
+                lifecycleScope.launch { queryAnswer.value = com.memoriaos.query.Parking.park(this@MainActivity); if (speak) graph.tts.speak(queryAnswer.value.orEmpty()) }; return
             }
             is com.memoriaos.nlp.VoiceCommands.Command.Reminder -> if (com.memoriaos.nlp.VoiceCommands.isReminder(q.take(30))) {
                 lifecycleScope.launch { val id = graph.episodes.createQuickNote(cmd.text); ProcessEpisodeWorker.enqueueNow(this@MainActivity, id) }
