@@ -118,8 +118,7 @@ object VoiceAssistant {
             .filterNot { com.memoriaos.nlp.VoiceCommands.parse(it, requireWake = true) != null }.takeLast(4)
         val label = if (minutes >= 60) "hace ${minutes / 60} hora${if (minutes >= 120) "s" else ""}" else "hace unos $minutes minutos"
         if (said.isEmpty()) return "No tengo nada tuyo de $label. Puede que no te haya escuchado en ese momento, o que esa charla todavía se esté transcribiendo."
-        return "$label dijiste: " + said.joinToString(" ") { "«${it.trim().trimEnd('.')}»." }
-            .replaceFirstChar { it.uppercase() }.let { it.replaceFirstChar { c -> c.uppercase() } }
+        return ("$label dijiste: " + said.joinToString(" ") { "«${it.trim().trimEnd('.')}»." }).replaceFirstChar { it.uppercase() }
     }
 
     @Synchronized fun lostThread(question: String): String? {
