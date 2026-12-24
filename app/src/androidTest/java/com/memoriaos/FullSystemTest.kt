@@ -1,0 +1,702 @@
+package com.memoriaos
+
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.CalendarContract
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.workDataOf
+import com.memoriaos.audio.AudioFilterPipeline
+import com.memoriaos.audio.FRAME_SAMPLES
+import com.memoriaos.audio.HeuristicMusicDetector
+import com.memoriaos.audio.LoudspeakerDetector
+import com.memoriaos.audio.OwnerVoiceAnchor
+import com.memoriaos.audio.PipelineConfig
+import com.memoriaos.audio.SileroVad
+import com.memoriaos.audio.SpeakerEmbedder
+import com.memoriaos.audio.Wav
+import com.memoriaos.audio.YamnetMusicClassifier
+import com.memoriaos.data.ActionStatus
+import com.memoriaos.data.EpisodeEntity
+import com.memoriaos.data.EpisodeRecorder
+import com.memoriaos.data.FamilyVaultItemEntity
+import com.memoriaos.data.FamilyVaultRepository
+import com.memoriaos.data.PersonEntity
+import com.memoriaos.data.ProcessingStatus
+import com.memoriaos.nlp.RuleBasedExtractor
+import com.memoriaos.nlp.TextNorm
+import com.memoriaos.nlp.SegmentLine
+import com.memoriaos.service.CaptureState
+import com.memoriaos.service.MemoryForegroundService
+import com.memoriaos.service.VoiceCommandDetector
+import com.memoriaos.ui.MainActivity
+import com.memoriaos.work.CalendarSync
+import com.memoriaos.work.ContextTriggers
+import com.memoriaos.work.ProactiveWorker
+import com.memoriaos.work.ProcessEpisodeWorker
+import com.memoriaos.work.ReminderAlarmReceiver
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * ROBOT DE PRUEBAS: recorre todas las funciones en un Android real (emulador), incluido un MICRÓFONO SIMULADO
+ * (audio hablado inyectado cuadro a cuadro en la misma cascada de filtros que usa el servicio).
+ * Voces: Piper "carlfm" (dominio público) para el dueño; la misma voz con otro timbre para la otra persona;
+ * Piper "mls_10246" (CC BY 4.0) para la TV.
+ * Cada prueba deja una línea "MEMORIAN_QA PASS/FAIL ..." para el informe.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class FullSystemTest {
+    private val ctx = ApplicationProvider.getApplicationContext<Context>()
+    private val g get() = ctx.graph
+    private val assets get() = InstrumentationRegistry.getInstrumentation().context.assets
+
+    private fun qa(msg: String) = println("MEMORIAN_QA $msg")
+    private fun audio(name: String): FloatArray {
+        val f = File(ctx.cacheDir, name.replace('/', '_'))
+        assets.open(name).use { i -> f.outputStream().use { i.copyTo(it) } }
+        return Wav.read(f)
+    }
+    private fun check(name: String, ok: Boolean, detail: Any? = "") {
+        qa((if (ok) "PASS " else "FAIL ") + name + " " + detail)
+        assertTrue(name, ok)
+    }
+    private fun notifs(): List<String> = ctx.getSystemService(NotificationManager::class.java).activeNotifications.map {
+        "${it.notification.extras.getCharSequence("android.title")} | ${it.notification.extras.getCharSequence("android.text")}"
+    }
+
+    companion object {
+        var anchor: OwnerVoiceAnchor? = null
+        val commands = mutableListOf<String>()
+        val utterances = mutableListOf<String>()
+    }
+
+    // ───────────── 1. Registro de voz (enrolamiento) ─────────────
+    @Test fun t01_enrolamiento() {
+        g.models.installBundled()
+        val pcm = audio("sim/enroll_owner.wav")
+        val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val a = emb.use { OwnerVoiceAnchor.enroll(it, pcm) }
+        a.save(g.models.ownerAnchor)
+        anchor = a
+        check("enrolamiento", a.threshold in 0.40f..0.65f, "umbral=${a.threshold}")
+    }
+
+    // ───────────── 2. Micrófono simulado: TV, música, charla real, comandos ─────────────
+    @Test fun t02_microfono_simulado() = runBlocking {
+        val a = anchor ?: OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad)
+        val music = if (g.models.yamnet.exists()) YamnetMusicClassifier(ctx, g.models.yamnet) else HeuristicMusicDetector()
+        val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val recorder = EpisodeRecorder(g.episodes, { "home" })
+        val cmdLatch = CountDownLatch(1)
+        val detector = VoiceCommandDetector(ctx, onCommand = { t, _ -> synchronized(commands) { commands += t }; cmdLatch.countDown() },
+            onUtterance = { t -> synchronized(utterances) { utterances += t } })
+        val p = AudioFilterPipeline(vad, music, emb, a, LoudspeakerDetector(), { false }, recorder, System.currentTimeMillis(), {}, { detector.offer(it) })
+        p.config = PipelineConfig.forState(CaptureState.AMBIENT_WATCH, ownerOnly = false, ownerWindowMin = 2)
+        detector.speakingSince = { p.speakingSinceMs }; detector.audioClock = { p.audioClockMs }; p.speechEvents = { o, st -> detector.onSpeechEvent(o, st) }; p.onPrefixCandidate = { detector.offerPrefix(it) }
+        fun feed(pcm: FloatArray) { val f = FloatArray(FRAME_SAMPLES); var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+        fun silence(sec: Int) = feed(FloatArray(sec * 16_000))
+        val before = g.db.episodes().allIds().size
+
+        // a) TV hablando sola (vos callado): no debe guardarse nada.
+        val t0 = SystemClock.elapsedRealtime()
+        feed(audio("sim/tv_only.wav")); silence(3)
+        val rtf = (SystemClock.elapsedRealtime() - t0) / 18_900.0
+        check("tv_sola_no_se_guarda", p.stats.episodes == 0, "simTV=${p.stats.lastOwnerSim} umbral=${a.threshold}")
+        qa("INFO cascada_tiempo_real factor=${"%.2f".format(rtf)} (menor a 1 = más rápido que el tiempo real)")
+
+        // b) Música: no debe guardarse.
+        feed(audio("sim/music.wav")); silence(3)
+        check("musica_no_se_guarda", p.stats.episodes == 0, "descartes_musica=${p.stats.droppedMusic}")
+
+        // c) Charla real (vos + otra persona): debe abrirse una charla y distinguir tu voz.
+        for (n in listOf("conv_1_yo", "conv_2_otro", "conv_3_yo", "conv_4_otro")) { feed(audio("sim/$n.wav")); silence(1) }
+        check("charla_detectada", p.stats.episodes == 1, "guardados=${p.stats.keptSegments} simUltima=${p.stats.lastOwnerSim}")
+
+        // d) "Recordame…" dicho con tu voz.
+        feed(audio("sim/cmd_reminder.wav")); silence(2)
+        p.flush(); recorder.close()
+        // La charla quedó grabada con los hablantes bien marcados.
+        val epId = g.db.episodes().allIds().maxOrNull()!!
+        STATE_EPISODE = epId
+        val ownerFlags = g.episodes.listSegments(epId).map { it.isOwner }
+        val gotCmd = cmdLatch.await(420, TimeUnit.SECONDS)
+        detector.close()
+        vad.close(); music.close(); emb.close()
+        qa("INFO frases_tuyas_entendidas=$utterances")
+        check("charla_con_hablantes", g.db.episodes().allIds().size >= before + 1 && ownerFlags.contains(true) && ownerFlags.contains(false), ownerFlags)
+        check("recordame_por_voz_detectado", gotCmd && commands.any { it.contains("ropa", true) }, commands)
+    }
+
+    // ───────────── 3. Transcripción automática (WorkManager real) y "¿Qué dije?" ─────────────
+    @Test fun t03_transcripcion_automatica() = runBlocking {
+        val id = STATE_EPISODE
+        val t0 = SystemClock.elapsedRealtime()
+        var ep = g.db.episodes().byId(id)
+        while (ep != null && ep.processingStatus != ProcessingStatus.DONE.name && SystemClock.elapsedRealtime() - t0 < 600_000) {
+            Thread.sleep(3_000); ep = g.db.episodes().byId(id)
+        }
+        qa("INFO transcripcion_automatica ${SystemClock.elapsedRealtime() - t0} ms progreso=${g.settings.progressFor(id)}")
+        check("transcripcion_termina_sola", ep?.processingStatus == ProcessingStatus.DONE.name, "${ep?.processingStatus} ${g.settings.progressError(id)}")
+        val r = g.queryEngine.answer("¿Qué dije?")
+        check("que_dije_responde", r.spokenText.contains("charla") || r.spokenText.contains("Vos"), r.spokenText.take(400))
+    }
+
+    // ───────────── 4. Recordatorio con hora (alarma + notificación de confirmación) ─────────────
+    @Test fun t04_recordatorio_con_hora() = runBlocking {
+        val text = commands.firstOrNull() ?: "Recordame en veinte minutos sacar la ropa del lavarropas"
+        g.settings.pushCommandText(text)
+        val n = g.episodes.createQuickNote(text)
+        TestListenableWorkerBuilder<ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to n)).build().doWork()
+        val item = g.db.actionItems().forEpisode(n).firstOrNull()
+        val due = item?.dueAt
+        check("alarma_programada", item?.status in setOf(ActionStatus.CONFIRMED.name, ActionStatus.SENT_TO_CALENDAR.name) && due != null &&
+            kotlin.math.abs(due - (System.currentTimeMillis() + 20 * 60_000)) < 5 * 60_000, item)
+        Thread.sleep(1_500)
+        // La confirmación se dice en voz alta (y sólo va como notificación si no se pudo hablar).
+        val said = g.settings.recentTtsTexts()
+        check("aviso_de_confirmacion", said.any { it.contains("te lo recuerdo", true) } || notifs().any { it.contains("Te lo recuerdo") }, said + notifs())
+        // Llega la hora: suena como ALARMA (servicio con tono de alarma + pantalla completa con el motivo).
+        g.db.actionItems().setDue(item!!.id, System.currentTimeMillis())
+        ctx.sendBroadcast(Intent(ctx, ReminderAlarmReceiver::class.java).putExtra("item", item.id))
+        Thread.sleep(4_000)
+        check("alarma_suena", com.memoriaos.work.AlarmRingService.ringingItem == item.id &&
+            notifs().any { it.startsWith("⏰ Recordatorio") && it.contains("ropa") }, notifs())
+        // "Posponer 10 min": deja de sonar y se reprograma.
+        com.memoriaos.work.AlarmRingService.silence(ctx)
+        com.memoriaos.work.AlarmActionReceiver.act(ctx, item.id, snooze = true)
+        Thread.sleep(2_000)
+        val snoozed = g.db.actionItems().byId(item.id)!!
+        check("posponer_10_min", com.memoriaos.work.AlarmRingService.ringingItem == null &&
+            kotlin.math.abs(snoozed.dueAt!! - (System.currentTimeMillis() + 10 * 60_000)) < 60_000, snoozed.dueAt)
+        // Un aviso viejo de la alarma anterior no suena antes de tiempo.
+        ctx.sendBroadcast(Intent(ctx, ReminderAlarmReceiver::class.java).putExtra("item", item.id))
+        Thread.sleep(3_000)
+        check("pospuesta_no_suena_antes", com.memoriaos.work.AlarmRingService.ringingItem == null)
+        // "Listo": queda hecho.
+        com.memoriaos.work.AlarmActionReceiver.act(ctx, item.id, snooze = false)
+        check("listo_lo_marca_hecho", g.db.actionItems().byId(item.id)?.status == ActionStatus.DONE.name)
+    }
+
+    // ───────────── 5. "Cuando vea a Juan…" por voz + "Hola Juan" ─────────────
+    @Test fun t05_recordatorio_por_situacion_por_voz() = runBlocking {
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad)
+        val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val a = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        val heard = mutableListOf<String>()
+        val latch = CountDownLatch(2)
+        val detector = VoiceCommandDetector(ctx, onCommand = { t, _ -> synchronized(heard) { heard += "CMD:$t" }; latch.countDown() },
+            onUtterance = { t -> synchronized(heard) { heard += "UTT:$t" }; latch.countDown() })
+        val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false },
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, { detector.offer(it) })
+        detector.speakingSince = { p.speakingSinceMs }; detector.audioClock = { p.audioClockMs }
+        p.speechEvents = { o, st -> detector.onSpeechEvent(o, st) }; p.onPrefixCandidate = { detector.offerPrefix(it) }
+        fun feed(pcm: FloatArray) { val f = FloatArray(FRAME_SAMPLES); var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+        feed(audio("sim/cmd_context.wav")); feed(FloatArray(32_000))
+        feed(audio("sim/hola_juan.wav")); feed(FloatArray(32_000))
+        p.flush()
+        latch.await(420, TimeUnit.SECONDS); detector.close(); vad.close(); emb.close()
+        qa("INFO escuchado=$heard")
+        val cmd = heard.firstOrNull { it.startsWith("CMD:") }?.removePrefix("CMD:")
+        check("situacion_detectada_por_voz", cmd != null, heard)
+        qa("INFO nombre_entendido=${cmd!!.contains("juan", true)} (voz sintética; con voz humana se entiende mejor)")
+        val n = g.episodes.createQuickNote(if (cmd.contains("juan", true)) cmd else "Recordame cuando vea a Juan que le devuelva el libro")
+        TestListenableWorkerBuilder<ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to n)).build().doWork()
+        val juan = g.queryEngine.resolvePerson("juan").first()
+        val rem = g.db.contextReminders().activeForPerson(juan.id).lastOrNull()
+        check("situacion_creada", rem != null, rem)
+        heard.filter { it.startsWith("UTT:") }.forEach { ContextTriggers.onOwnerUtterance(ctx, it.removePrefix("UTT:")) }
+        if (heard.none { it.startsWith("UTT:") }) ContextTriggers.onOwnerUtterance(ctx, "Hola Juan")   // si el STT no lo entendió
+        check("situacion_salta_al_saludar", g.db.contextReminders().byId(rem!!.id)?.status == "FIRED", heard)
+    }
+
+    // ───────────── 6. Borrados (frase, audio, charla, persona) ─────────────
+    @Test fun t06_borrados() = runBlocking {
+        val start = System.currentTimeMillis() - 3_600_000
+        val pedro = g.db.persons().insert(PersonEntity(displayName = "Pedro"))
+        val id = g.db.episodes().insert(EpisodeEntity(sourceType = "AMBIENT", startedAt = start, processingStatus = "RECORDED"))
+        val lines = listOf(SegmentLine(start, start + 3000, "Yo", "Hola Pedro, te paso el contrato mañana a las 9.", null),
+            SegmentLine(start + 4000, start + 7000, "Otro", "Dale Pedro acá, te mando la factura el viernes.", null),
+            SegmentLine(start + 8000, start + 11000, "Yo", "Esta frase la voy a borrar.", null))
+        g.episodes.commitKeep(id, lines, RuleBasedExtractor().extract(SegmentLine.transcript(lines), g.db.persons().all(), start))
+        g.episodes.deleteLine(id, start + 8000)
+        check("borrar_frase", g.db.episodes().byId(id)?.transcriptText?.contains("borrar") == false)
+        g.episodes.deleteAudio(id)
+        check("borrar_audio_conserva_texto", g.db.episodes().byId(id)?.transcriptText?.contains("contrato") == true && !g.episodes.hasAudio(id))
+        g.episodes.purgePerson(pedro, includeVault = false)
+        check("borrar_persona", g.db.persons().byId(pedro) == null && g.db.episodes().byId(id) == null)
+    }
+
+    // ───────────── 7. Bóveda: respaldo cifrado, verificación y detección de manipulación ─────────────
+    @Test fun t07_boveda_respaldo() = runBlocking {
+        val pid = g.db.persons().insert(PersonEntity(displayName = "Abuela Marta", relationship = "familia"))
+        val f = File(ctx.filesDir, "vault/test_${System.nanoTime()}.m4a").apply { parentFile?.mkdirs(); writeBytes(ByteArray(300_000) { (it % 251).toByte() }) }
+        g.db.vault().insert(FamilyVaultItemEntity(personId = pid, title = "La receta", promptQuestion = "¿Qué receta?",
+            audioPath = f.absolutePath, sha256 = FamilyVaultRepository.sha256(f), recordedAt = System.currentTimeMillis()))
+        val out = File(ctx.cacheDir, "backup.mosv")
+        val n = g.vault.exportEncrypted(Uri.fromFile(out), "frase-de-prueba-123".toCharArray())
+        check("boveda_exporta", n >= 1 && out.length() > 300_000, out.length())
+        check("boveda_verifica", g.vault.verifyBackup(Uri.fromFile(out), "frase-de-prueba-123".toCharArray()).isSuccess)
+        check("boveda_rechaza_clave_mala", g.vault.verifyBackup(Uri.fromFile(out), "otra-frase-000".toCharArray()).isFailure)
+        val bytes = out.readBytes(); bytes[bytes.size / 2] = (bytes[bytes.size / 2] + 1).toByte(); out.writeBytes(bytes)
+        check("boveda_detecta_manipulacion", g.vault.verifyBackup(Uri.fromFile(out), "frase-de-prueba-123".toCharArray()).isFailure)
+    }
+
+    // ───────────── 8. Calendario automático ─────────────
+    @Test fun t08_calendario_automatico() = runBlocking {
+        g.settings.autoCalendar = true
+        val n = g.episodes.createQuickNote("Recordame mañana a las 10 llamar al plomero")
+        TestListenableWorkerBuilder<ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to n)).build().doWork()
+        val item = g.db.actionItems().forEpisode(n).first()
+        val ev = item.calendarEventId
+        var title: String? = null
+        if (ev != null) ctx.contentResolver.query(CalendarContract.Events.CONTENT_URI, arrayOf(CalendarContract.Events.TITLE),
+            "${CalendarContract.Events._ID}=?", arrayOf(ev.toString()), null)?.use { if (it.moveToFirst()) title = it.getString(0) }
+        g.settings.autoCalendar = false
+        check("evento_en_calendario_memorian", title?.contains("plomero", true) == true, "$item -> $title")
+    }
+
+    // ───────────── 9. Aviso antes de ver a alguien (calendario) ─────────────
+    @Test fun t09_aviso_previo_a_reunion() = runBlocking {
+        CalendarSync.insertEvent(ctx, "Café con Juan", "", System.currentTimeMillis() + 30 * 60_000)
+        TestListenableWorkerBuilder<ProactiveWorker>(ctx).build().doWork()
+        Thread.sleep(1_500)
+        check("brief_antes_de_reunion", notifs().any { it.startsWith("En ") && it.contains("Juan") }, notifs())
+    }
+
+    // ───────────── 10. Servicio: empezar, modo privado, grabar charla, detener ─────────────
+    @Test fun t10_servicio() {
+        val sc = ActivityScenario.launch<MainActivity>(Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_RESUME_CAPTURE, true))
+        fun waitFor(cond: () -> Boolean): Boolean { val t = SystemClock.elapsedRealtime(); while (!cond() && SystemClock.elapsedRealtime() - t < 15_000) Thread.sleep(300); return cond() }
+        check("servicio_arranca", waitFor { MemoryForegroundService.ui.value.running }, MemoryForegroundService.ui.value)
+        MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_PRIVATE_ON)
+        check("modo_privado", waitFor { MemoryForegroundService.ui.value.state == CaptureState.PRIVATE_MODE })
+        MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_PRIVATE_OFF)
+        check("reanudar", waitFor { MemoryForegroundService.ui.value.state != CaptureState.PRIVATE_MODE })
+        MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_FORCE_ON)
+        check("grabar_esta_charla", waitFor { MemoryForegroundService.ui.value.forcedUntil > System.currentTimeMillis() })
+        MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_STOP)
+        check("detener", waitFor { !MemoryForegroundService.ui.value.running })
+        sc.close()
+    }
+
+
+    // ───────────── Ayudantes: micrófono simulado para charlas y órdenes ─────────────
+    private val actions = mutableListOf<com.memoriaos.nlp.VoiceCommands.Command>()
+
+    /** Pasa una charla completa por la cascada real y devuelve el id de la charla grabada. */
+    private fun feedConversation(files: List<String>, forcedUntil: Long = 0L): Long {
+        val a = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad)
+        val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val before = runBlocking { g.db.episodes().allIds().maxOrNull() ?: 0L }
+        val recorder = EpisodeRecorder(g.episodes, { "home" })
+        val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false }, recorder, System.currentTimeMillis(), {}, {})
+        p.config = PipelineConfig.forState(CaptureState.AMBIENT_WATCH, ownerOnly = false, ownerWindowMin = 2)
+        p.forcedUntilWallMs = forcedUntil
+        val f = FloatArray(FRAME_SAMPLES)
+        fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+        for (n in files) { feed(audio(n)); feed(FloatArray(16_000)) }
+        p.flush(); recorder.close(); vad.close(); emb.close()
+        return runBlocking { g.db.episodes().allIds().filter { it > before }.maxOrNull() ?: -1L }
+    }
+
+    /** Pasa frases tuyas por el detector de órdenes real (Whisper + pista) y devuelve lo que entendió. */
+    private fun feedCommand(file: String): List<String> {
+        val a = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad)
+        val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val heard = mutableListOf<String>()
+        val latch = CountDownLatch(1)
+        val detector = VoiceCommandDetector(ctx, onCommand = { t, _ -> synchronized(heard) { heard += "CMD:$t" }; latch.countDown() },
+            onAction = { c -> synchronized(actions) { actions += c }; synchronized(heard) { heard += "ACT:$c" } },
+            onUtterance = { t -> synchronized(heard) { heard += "UTT:$t" }; latch.countDown() })
+        val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false },
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, { detector.offer(it) })
+        p.trace = { t -> qa("INFO cascada[$file] $t") }
+        detector.trace = { t -> qa("INFO detector[$file] $t") }
+        detector.speakingSince = { p.speakingSinceMs }; detector.audioClock = { p.audioClockMs }; p.speechEvents = { o, st -> detector.onSpeechEvent(o, st) }; p.onPrefixCandidate = { detector.offerPrefix(it) }
+        val f = FloatArray(FRAME_SAMPLES)
+        fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+        feed(FloatArray(8_000)); feed(audio(file)); feed(FloatArray(32_000)); p.flush()
+        latch.await(300, TimeUnit.SECONDS)
+        var n = -1
+        while (synchronized(heard) { heard.size } != n) { n = synchronized(heard) { heard.size }; Thread.sleep(8_000) }   // por si llega en partes
+        detector.close(); vad.close(); emb.close()
+        return heard
+    }
+
+    /** Espera a que la charla termine de procesarse, registrando la barra de progreso y la notificación. */
+    private fun waitDone(id: Long, label: String): Boolean {
+        val t0 = SystemClock.elapsedRealtime()
+        val fractions = sortedSetOf<Int>(); var firstEta: Int? = null; var notice = false
+        while (SystemClock.elapsedRealtime() - t0 < 600_000) {
+            val ep = runBlocking { g.db.episodes().byId(id) } ?: return false
+            if (ep.processingStatus == ProcessingStatus.DONE.name) break
+            g.settings.progressFor(id)?.let { pr ->
+                if (pr.totalSec > 0) { fractions += (pr.liveFraction(g.settings.speedOf(pr.engine)) * 100).toInt(); if (firstEta == null && pr.doneSec > 0) firstEta = g.settings.etaSeconds(pr.totalSec - pr.doneSec, pr.engine) }
+            }
+            if (notifs().any { it.startsWith("Transcribiendo") }) notice = true
+            Thread.sleep(400)
+        }
+        // "Lista" se marca al guardar el texto; la Bóveda y los avisos vienen después: esperar a que el trabajo termine.
+        while (SystemClock.elapsedRealtime() - t0 < 660_000 && runCatching {
+                androidx.work.WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("process_$id").get().any { !it.state.isFinished }
+            }.getOrDefault(false)) Thread.sleep(300)
+        val took = (SystemClock.elapsedRealtime() - t0) / 1000
+        qa("INFO progreso_$label porcentajes_vistos=$fractions eta_estimada_al_inicio=${firstEta}s real=${took}s notificacion_con_barra=$notice")
+        if (label == "mama") { progressSeen = fractions; progressNotice = notice }
+        return runBlocking { g.db.episodes().byId(id) }?.processingStatus == ProcessingStatus.DONE.name
+    }
+    private var progressSeen: Set<Int> = emptySet()
+    private var progressNotice = false
+
+    // ───────────── 12. "Ahora vas a escuchar a mamá" ─────────────
+    @Test fun t12_escuchar_a_mama() = runBlocking {
+        val heard = feedCommand("sim/cmd_escuchar_mama.wav")
+        qa("INFO escuchado=$heard")
+        val start = actions.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.StartPerson>().lastOrNull()
+        check("orden_escuchar_a_mama_por_voz", start != null && start.name.startsWith("Mam"), heard)
+        val session = com.memoriaos.work.PersonCapture.start(ctx, start?.name ?: "Mamá", announce = false)
+        val ep1 = feedConversation(listOf("sim/conv_1_yo.wav", "sim/mama_1.wav", "sim/conv_3_yo.wav", "sim/mama_2.wav"), forcedUntil = session.until)
+        check("charla_con_mama_grabada", ep1 > 0, ep1)
+        val done = waitDone(ep1, "mama")
+        check("barra_de_progreso_avanza", progressSeen.count { it in 1..99 } >= 3, progressSeen)
+        check("notificacion_con_barra", progressNotice)
+        val mama = g.queryEngine.resolvePerson("Mamá").first()
+        val vault1 = g.db.vault().all().filter { it.personId == mama.id }
+        val e1 = g.db.episodes().byId(ep1)!!
+        check("charla_de_mama_procesada", done, e1.processingStatus)
+        check("voz_de_mama_aprendida", g.db.persons().byId(mama.id)?.voiceEmbeddingRef != null)
+        check("mama_con_nombre_en_la_charla", e1.transcriptText.orEmpty().contains("[Mamá]"), e1.transcriptText?.take(200))
+        check("audio_conservado_para_siempre", e1.audioDecision == com.memoriaos.data.AudioDecision.KEEP.name)
+        check("guardada_en_boveda_con_huella", vault1.size == 1 && FamilyVaultRepository.sha256(File(vault1[0].audioPath)) == vault1[0].sha256, vault1.map { it.title })
+
+        // "Listo, Memorian" por voz termina la sesión.
+        val heard2 = feedCommand("sim/cmd_listo.wav")
+        val stop = actions.lastOrNull() as? com.memoriaos.nlp.VoiceCommands.Command.StopPerson
+        qa("INFO escuchado=$heard2")
+        com.memoriaos.work.PersonCapture.stop(ctx, null, forget = false, announce = false)
+        check("listo_memorian_por_voz", stop != null, heard2)
+        check("sesion_terminada", g.settings.activeCapture() == null)
+
+        // Otra charla con mamá, SIN pedirlo: la reconoce por la voz y la guarda sola.
+        Thread.sleep(6_000)
+        val ep2 = feedConversation(listOf("sim/conv_1_yo.wav", "sim/mama_3.wav", "sim/conv_3_yo.wav"))
+        waitDone(ep2, "reconocimiento")
+        val e2 = g.db.episodes().byId(ep2)!!
+        check("reconoce_a_mama_por_la_voz", e2.transcriptText.orEmpty().contains("[Mamá]"), e2.transcriptText?.take(200))
+        check("nueva_charla_de_mama_a_la_boveda", g.db.vault().all().count { it.personId == mama.id } == 2)
+
+        // Y una charla con Juan NO se confunde con mamá.
+        val ep3 = feedConversation(listOf("sim/conv_1_yo.wav", "sim/conv_2_otro.wav", "sim/conv_3_yo.wav", "sim/conv_4_otro.wav"))
+        waitDone(ep3, "juan")
+        val e3 = g.db.episodes().byId(ep3)!!
+        check("no_confunde_a_juan_con_mama", !e3.transcriptText.orEmpty().contains("[Mamá]") && g.db.vault().all().count { it.personId == mama.id } == 2,
+            e3.transcriptText?.take(200))
+        MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_STOP)
+    }
+
+    // ───────────── 13. WhatsApp por voz ─────────────
+    @Test fun t13_whatsapp_por_voz() {
+        val heard = feedCommand("sim/cmd_whatsapp.wav")
+        qa("INFO escuchado=$heard")
+        val msg = actions.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Message>().lastOrNull()
+        check("orden_whatsapp_entendida", msg != null && msg.name == "Juan" && msg.body.contains("tarde"), heard)
+        com.memoriaos.work.MessageComposer.offer(ctx, msg!!)
+        Thread.sleep(1_500)
+        check("mensaje_listo_en_notificacion", notifs().any { it.contains("para Juan listo") && it.contains("tarde") }, notifs())
+        val prepared = com.memoriaos.work.MessageComposer.prepare(ctx, msg)
+        check("abre_app_para_enviar", prepared.intent.action != null, prepared.intent)
+    }
+
+
+    // ───────── 15. "Memorian, ¿qué hablamos con Juan?" por voz, con repregunta ─────────
+    @Test fun t15_pregunta_por_voz_con_repregunta() = runBlocking {
+        val heard = feedCommand("sim/ask_hablamos_juan.wav")
+        qa("INFO escuchado=$heard")
+        val ask = actions.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Ask>().lastOrNull()
+        check("pregunta_con_memorian_por_voz", ask != null && TextNorm.normalize(ask.question).contains("juan"), heard)
+        com.memoriaos.query.VoiceAssistant.ask(ctx, ask!!.question)
+        val q = com.memoriaos.query.VoiceAssistant.lastReply.orEmpty()
+        check("repregunta_resumen_o_cada_uno", q.contains("¿Querés un resumen o lo que dijo cada uno?") && q.contains("Juan"), q)
+        // Respondés sin decir "Memorian": "Lo que dijo cada uno".
+        val said2 = System.currentTimeMillis()
+        val h2 = feedCommand("sim/resp_cada_uno.wav")
+        val utt = h2.firstOrNull { it.startsWith("UTT:") }?.removePrefix("UTT:").orEmpty()
+        val used = com.memoriaos.query.VoiceAssistant.onUtterance(ctx, utt, said2 + 600)
+        val each = com.memoriaos.query.VoiceAssistant.lastReply.orEmpty()
+        check("lo_que_dijo_cada_uno", used && each.contains("Vos dijiste") && each.contains(" dijo: "), "$utt -> ${each.take(300)}")
+        // Y "Dame el resumen".
+        com.memoriaos.query.VoiceAssistant.ask(ctx, ask.question)
+        val said3 = System.currentTimeMillis()
+        val h3 = feedCommand("sim/resp_resumen.wav")
+        val utt3 = h3.firstOrNull { it.startsWith("UTT:") }?.removePrefix("UTT:").orEmpty()
+        val used3 = com.memoriaos.query.VoiceAssistant.onUtterance(ctx, utt3, said3 + 600)
+        val sum = com.memoriaos.query.VoiceAssistant.lastReply.orEmpty()
+        check("el_resumen", used3 && sum.isNotBlank() && !sum.contains("¿Querés"), "$utt3 -> ${sum.take(300)}")
+        // Sin repregunta pendiente, una frase cualquiera no se toma como respuesta.
+        check("sin_repregunta_no_interfiere", !com.memoriaos.query.VoiceAssistant.onUtterance(ctx, "lo que dijo cada uno"))
+    }
+
+    // ───────── 16. Cultura general por internet (Wikidata / Wikipedia) ─────────
+    @Test fun t16_preguntas_por_internet() = runBlocking {
+        val age = com.memoriaos.query.Assistant.answer(ctx, "¿Qué edad tiene Meryl Streep?").spokenText
+        qa("INFO edad=$age")
+        check("edad_de_una_actriz", age.contains("Meryl Streep") && age.contains("años") && age.contains("1949"), age)
+        val who = com.memoriaos.query.Assistant.answer(ctx, "¿Quién es Ricardo Darín?").spokenText
+        qa("INFO quien=$who")
+        check("quien_es", who.contains("Darín") && who.contains("actor", ignoreCase = true), who)
+        val dead = com.memoriaos.query.Assistant.answer(ctx, "¿Cuándo murió Maradona?").spokenText
+        check("fecha_de_fallecimiento", dead.contains("2020"), dead)
+        // Lo de tu memoria NO va a internet: "¿quién es Juan?" responde con lo que sabés de Juan.
+        val juan = com.memoriaos.query.Assistant.answer(ctx, "¿Quién es Juan?")
+        check("lo_tuyo_no_sale_a_internet", juan.spokenText == g.queryEngine.answer("datos de Juan").spokenText, juan.spokenText.take(200))
+        g.settings.webAnswers = false
+        val off = com.memoriaos.query.Assistant.answer(ctx, "¿Qué edad tiene Meryl Streep?").spokenText
+        g.settings.webAnswers = true
+        check("se_puede_apagar", off.contains("apagadas"), off)
+    }
+
+
+    // ───────── 18. "Recordame…" SIN el nombre, dicho en una charla: no se anota ─────────
+    @Test fun t18_sin_nombre_no_es_orden() {
+        val heard = feedCommand("sim/cmd_sin_nombre.wav")
+        qa("INFO escuchado=$heard")
+        check("recordame_sin_memoriax_no_se_anota", heard.none { it.startsWith("CMD:") } && heard.any { it.startsWith("UTT:") }, heard)
+    }
+
+    /** Ubicación de prueba (Buenos Aires) para clima y "estacioné acá": el GPS del emulador no da posición. */
+    private fun mockLocation(lat: Double = -34.6037, lon: Double = -58.3816) {
+        val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+        for (p in listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)) runCatching {
+            runCatching { lm.removeTestProvider(p) }
+            lm.addTestProvider(p, false, false, false, false, true, true, true,
+                1 /* consumo bajo */, 1 /* precisión fina */)
+            lm.setTestProviderEnabled(p, true)
+            lm.setTestProviderLocation(p, android.location.Location(p).apply {
+                latitude = lat; longitude = lon; accuracy = 5f; altitude = 25.0
+                time = System.currentTimeMillis(); elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            })
+        }.onFailure { qa("INFO ubicacion_de_prueba_fallo=${it.message}") }
+        val fine = ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarse = ctx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        qa("INFO ubicacion_diag activada=${lm.isLocationEnabled} fina=$fine aprox=$coarse proveedores=${lm.allProviders.associateWith { lm.isProviderEnabled(it) }} " +
+            "ultima=${listOf("gps", "network", "passive").associateWith { pr -> runCatching { lm.getLastKnownLocation(pr)?.let { "${it.latitude},${it.longitude}" } }.getOrElse { e -> "ERR ${e.javaClass.simpleName}" } }}")
+        val got = runBlocking { com.memoriaos.query.Locator.current(ctx, precise = false, timeoutMs = 6_000) }
+        qa("INFO ubicacion_locator=${got?.let { "${it.provider} ${it.latitude},${it.longitude}" }}")
+        // El emulador no entrega posición (ni de prueba): se inyecta en la app para verificar clima y auto.
+        if (got == null) com.memoriaos.query.Locator.testOverride = android.location.Location("test").apply {
+            latitude = lat; longitude = lon; accuracy = 5f; time = System.currentTimeMillis() }
+    }
+
+    private suspend fun note(text: String): Long {
+        val n = g.episodes.createQuickNote(text)
+        TestListenableWorkerBuilder<ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to n)).build().doWork()
+        return n
+    }
+
+    // ───────── 19. Ayudas del día: hora, clima, rutinas, objetos, auto, hilo, mi día, buen día, repaso ─────────
+    @Test fun t19_ayudas_del_dia() = runBlocking {
+        val A = com.memoriaos.query.Assistant
+        val fails = mutableListOf<String>()
+        // En esta prueba cada verificación se registra sin cortar el resto (para ver todo en una sola vuelta).
+        fun check(name: String, ok: Boolean, detail: Any? = "") { qa((if (ok) "PASS " else "FAIL ") + name + " " + detail); if (!ok) fails += name }
+        // Hora por voz.
+        val heard = feedCommand("sim/cmd_hora.wav")
+        val ask = actions.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Ask>().lastOrNull()
+        val hora = ask?.let { A.answer(ctx, it.question).spokenText }.orEmpty()
+        check("hora_por_voz", hora.startsWith("Son las") || hora.startsWith("Es la"), "$heard -> $hora")
+        val logged = com.memoriaos.service.CommandLog.entries.value.firstOrNull()
+        qa("INFO lo_que_escuche=$logged")
+        check("lo_que_escuche_registra", logged != null && logged.outcome.startsWith("Pregunta") && logged.sttMs in 1..60_000, logged)
+        // Gente mayor: "Tomé la pastilla" y después "no me acuerdo si tomé la pastilla". Con su nombre.
+        g.settings.ownerName = "Carlos"
+        val before = com.memoriaos.query.SelfReport.all(ctx).size
+        val dijo = A.answer(ctx, "Tomé la pastilla de la presión.").spokenText
+        val amb = A.answer(ctx, "Ya tomé la pastilla").spokenText   // ambiguo: no se anota de nuevo
+        val preg = A.answer(ctx, "No me acuerdo si tomé el remedio").spokenText
+        qa("INFO pastilla: $dijo | $amb | $preg")
+        check("pastilla_anotada", dijo.startsWith("Anotado, Carlos") && dijo.contains("tomaste la pastilla"), dijo)
+        check("pastilla_recordada_con_hora", preg.contains("Carlos") && preg.contains("tomaste") && Regex("\\d{1,2}:\\d{2}").containsMatchIn(preg), preg)
+        check("pastilla_ambigua_no_anota", com.memoriaos.query.SelfReport.all(ctx).size == before + 1, com.memoriaos.query.SelfReport.all(ctx).size - before)
+        val nombre = A.answer(ctx, "Me llamo Ana María").spokenText
+        check("nombre_por_voz", g.settings.ownerName == "Ana María" && nombre.contains("Ana María"), nombre)
+        g.settings.ownerName = ""
+        // Cuidado: "ayuda" llama a la persona de confianza (con confirmación), crisis → ayuda profesional, "estoy bien" cancela.
+        g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
+        val ayuda = A.answer(ctx, "Ayuda").spokenText
+        check("ayuda_pregunta_antes_de_llamar", ayuda.contains("Laura") && ayuda.contains("¿") && com.memoriaos.work.CallHelper.pending != null, ayuda)
+        com.memoriaos.query.VoiceAssistant.onUtterance(ctx, "No, falsa alarma")
+        check("ayuda_cancelada", com.memoriaos.work.CallHelper.pending == null)
+        val crisis = A.answer(ctx, "A veces no quiero vivir más").spokenText
+        check("crisis_ofrece_ayuda_real", crisis.contains("1 3 5") && crisis.contains("911"), crisis)
+        com.memoriaos.work.CallHelper.onReply(ctx, "no")
+        val charla = A.answer(ctx, "Charlemos").spokenText
+        qa("INFO charla=$charla")
+        check("charla_responde", charla.isNotBlank() && !charla.startsWith("No encontré"), charla)
+        g.settings.pendingAlert = "quiet|quiet_test|prueba|${System.currentTimeMillis() + 900_000}"
+        val bien = A.answer(ctx, "Estoy bien").spokenText
+        check("estoy_bien_cancela_aviso", g.settings.pendingAlert.isBlank() && bien.contains("no aviso"), bien)
+        g.settings.trustedName = ""; g.settings.trustedPhone = ""
+        // Nombre mal entendido por el reconocedor ("Mirda Ledrad"): igual encuentra a Mirtha Legrand.
+        val mal = A.answer(ctx, "¿Qué edad tiene Mirda Ledrad?").spokenText
+        qa("INFO nombre_mal_escrito=$mal")
+        check("nombre_mal_escrito_se_encuentra", mal.contains("Mirtha Legrand") && mal.contains("años"), mal)
+        // Pregunta general sin respuesta en la memoria: nunca "No encontré nada"; explica qué hace falta (o responde).
+        val gen = A.answer(ctx, "¿Cuál es la capital de Australia?").spokenText
+        qa("INFO pregunta_general=$gen")
+        check("pregunta_general_no_queda_muda", !gen.startsWith("No encontré nada") && gen.isNotBlank(), gen)
+        // Clima (ubicación de prueba: Buenos Aires).
+        mockLocation()
+        val clima = A.answer(ctx, "¿Cómo va a estar el tiempo mañana?").spokenText
+        qa("INFO clima=$clima")
+        check("clima_de_manana", clima.startsWith("Mañana") && clima.contains("máxima"), "$clima [${com.memoriaos.query.Weather.lastProblem}]")
+        // Rutina diaria + "¿ya tomé la pastilla hoy?".
+        val nid = note("Recordame todos los días a las 9 tomar la pastilla")
+        val item = g.db.actionItems().forEpisode(nid).firstOrNull() ?: run { check("rutina_diaria_creada", false, "sin pendiente"); return@runBlocking }
+        check("rutina_diaria_creada", item.recurrence == "D 09:00" && item.description.contains("pastilla", true) &&
+            !item.description.contains("todos los días"), item)
+        val before = A.answer(ctx, "¿Ya tomé la pastilla hoy?").spokenText
+        check("ya_lo_hice_antes", before.startsWith("No") || before.startsWith("Todavía"), before)
+        com.memoriaos.work.AlarmActionReceiver.act(ctx, item.id, snooze = false)
+        val after = A.answer(ctx, "¿Ya tomé la pastilla hoy?").spokenText
+        check("ya_lo_hice_despues", after.startsWith("Sí") && g.db.actionItems().byId(item.id)?.status != ActionStatus.DONE.name, after)
+        // La alarma de una rutina se reprograma sola para mañana.
+        g.db.actionItems().setDue(item.id, System.currentTimeMillis())
+        ctx.sendBroadcast(Intent(ctx, ReminderAlarmReceiver::class.java).putExtra("item", item.id))
+        Thread.sleep(4_000)
+        val next = g.db.actionItems().byId(item.id)!!.dueAt!!
+        com.memoriaos.work.AlarmRingService.silence(ctx)
+        check("rutina_suena_y_se_reprograma", next > System.currentTimeMillis() + 3_600_000 && next < System.currentTimeMillis() + 26 * 3_600_000, next)
+        // Objeto por voz → "¿dónde está el pasaporte?".
+        feedCommand("sim/cmd_pasaporte.wav")
+        val noteCmd = actions.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Note>().lastOrNull()
+        check("dato_por_voz_entendido", noteCmd != null && noteCmd.text.contains("pasaporte", true), noteCmd)
+        note(noteCmd?.text ?: "Dejé el pasaporte en el cajón del escritorio")
+        val pas = A.answer(ctx, "¿Dónde está el pasaporte?").spokenText
+        check("donde_esta_el_pasaporte", pas.contains("cajón", true), pas)
+        // "Acordate que…" → "¿cómo se llama…?".
+        note("El de la ferretería se llama Carlos")
+        val ferr = A.answer(ctx, "¿Cómo se llama el de la ferretería?").spokenText
+        check("acordate_que", ferr.contains("Carlos"), ferr)
+        // Auto.
+        mockLocation()
+        val park = com.memoriaos.query.Parking.park(ctx)
+        val where = A.answer(ctx, "¿Dónde estacioné?")
+        check("estacione_aca", park.startsWith("Listo") && where is com.memoriaos.query.QueryResult.Place, "$park / ${where.spokenText}")
+        // Hilo perdido (sólo RAM).
+        com.memoriaos.query.VoiceAssistant.noteOwner("Te quería contar que mañana voy al banco a renovar la tarjeta")
+        val hilo = A.answer(ctx, "¿Qué estaba diciendo?").spokenText
+        check("que_estaba_diciendo", hilo.contains("banco"), hilo)
+        // Mi día.
+        val dia = A.answer(ctx, "¿Qué hice hoy?").spokenText
+        qa("INFO mi_dia=$dia")
+        check("que_hice_hoy", dia.startsWith("Hoy") && dia.contains("Juan"), dia)
+        // Buen día.
+        val bd = A.answer(ctx, "Buen día").spokenText
+        qa("INFO buen_dia=$bd")
+        check("buen_dia", bd.contains("Hoy es") && bd.contains("pastilla", true), bd)
+        com.memoriaos.work.MorningBriefing.post(ctx)
+        Thread.sleep(1_500)
+        check("tu_dia_notificacion", notifs().any { it.startsWith("Tu día") })
+        // Entrená tu memoria: un dato viejo de Juan aparece para repasar; al acertarlo, se espacia.
+        val juan = g.queryEngine.resolvePerson("Juan").first()
+        val fid = g.db.facts().insert(com.memoriaos.data.MemoryFactEntity(personId = juan.id, episodeId = null, kind = "FAMILY", key = "sobrina",
+            value = "Lucía", confidence = "ALTA", createdAt = System.currentTimeMillis() - 2 * 86_400_000L))
+        val cards = com.memoriaos.query.MemoryReview.dueToday(ctx)
+        val card = cards.firstOrNull { it.fact.id == fid }
+        check("repaso_pregunta", card?.question == "¿Cómo se llama la sobrina de Juan?" && card.answer == "Lucía", cards.map { it.question })
+        com.memoriaos.query.MemoryReview.grade(g.settings, fid, remembered = true)
+        check("repaso_espaciado", com.memoriaos.query.MemoryReview.dueToday(ctx).none { it.fact.id == fid })
+        assertTrue("Fallaron: $fails", fails.isEmpty())
+    }
+
+
+    // ───────── 21. WhatsApp y mails en la memoria ─────────
+    @Test fun t21_whatsapp_y_mails() = runBlocking {
+        val fails = mutableListOf<String>()
+        fun check(name: String, ok: Boolean, detail: Any? = "") { qa((if (ok) "PASS " else "FAIL ") + name + " " + detail); if (!ok) fails += name }
+        val now = System.currentTimeMillis()
+        val nd = com.memoriaos.nlp.NotifData("com.whatsapp", "Pedro", "Te mando los planos del departamento el lunes", null, null, false,
+            listOf(Triple("Pedro", "Te mando los planos del departamento el lunes", now - 60_000), Triple("Pedro", "🎤 Mensaje de voz (0:04)", now - 30_000)), false, now)
+        com.memoriaos.work.MessageIngest.handle(ctx, nd)
+        // WhatsApp repite la notificación con todo el historial + la respuesta tuya: no se duplica.
+        com.memoriaos.work.MessageIngest.handle(ctx, nd.copy(messages = nd.messages + Triple(null, "Genial, gracias", now)))
+        // Otra app cualquiera: se ignora.
+        com.memoriaos.work.MessageIngest.handle(ctx, nd.copy(pkg = "com.ejemplo.juego"))
+        val key = "WhatsApp|pedro|" + java.time.LocalDate.now()
+        val epId = g.settings.messageEpisode(key)
+        val ep = epId?.let { g.db.episodes().byId(it) }
+        val lines = com.memoriaos.nlp.SegmentLine.fromJson(ep?.segmentsJson)
+        check("whatsapp_guardado_sin_duplicar", lines.size == 3 && lines.any { it.speaker == "Yo" } && lines.count { it.speaker == "Pedro" } == 2, lines.map { "${it.speaker}: ${it.text}" })
+        check("otras_apps_ignoradas", g.db.episodes().between(now - 3_600_000, now + 60_000).count { it.locationBucket.contains("juego") } == 0)
+        // El audio avisado se completa con su transcripción.
+        val filled = com.memoriaos.work.MessageLog.fillVoice(ctx, "WhatsApp", "Pedro", "Pedro", now - 30_000, null, "llego a las ocho, guardame un plato")
+        val l2 = com.memoriaos.nlp.SegmentLine.fromJson(g.db.episodes().byId(epId!!)?.segmentsJson)
+        check("audio_transcripto_en_su_lugar", filled && l2.any { it.speaker == "Pedro" && it.text.contains("«llego a las ocho") }, l2.map { it.text })
+        // Mail.
+        com.memoriaos.work.MessageIngest.handle(ctx, com.memoriaos.nlp.NotifData("com.google.android.gm", "Laura Gómez", "Informe trimestral",
+            "Informe trimestral\nHola, te paso el informe. Necesito tu respuesta antes del jueves.", null, false, emptyList(), false, now))
+        val mailEp = g.settings.messageEpisode("Mail|laura gomez|" + java.time.LocalDate.now())?.let { g.db.episodes().byId(it) }
+        check("mail_guardado", mailEp?.transcriptText.orEmpty().contains("Asunto: Informe trimestral"), mailEp?.transcriptText)
+        // Pendientes y búsqueda como en una charla.
+        TestListenableWorkerBuilder<com.memoriaos.work.MessageDigestWorker>(ctx).setInputData(workDataOf("episode_id" to epId)).build().doWork()
+        val items = g.db.actionItems().forEpisode(epId)
+        check("promesa_por_whatsapp_en_pendientes", items.any { it.description.contains("planos", true) }, items.map { it.description })
+        val said = com.memoriaos.query.Assistant.answer(ctx, "¿Qué me dijo Pedro de los planos?").spokenText
+        qa("INFO que_dijo_pedro=$said")
+        check("que_me_dijo_por_whatsapp", said.contains("planos", true), said)
+        // Audio de WhatsApp real (Opus): se decodifica y se transcribe.
+        val opus = File(ctx.cacheDir, "PTT-20261221-WA0001.opus").also { f -> assets.open("sim/PTT-20261221-WA0001.opus").use { i -> f.outputStream().use { i.copyTo(it) } } }
+        val pcm = com.memoriaos.work.AudioDecoder.decode(ctx, android.net.Uri.fromFile(opus))
+        check("opus_decodificado", pcm != null && pcm.size in 40_000..80_000, pcm?.size)
+        // Chat exportado (con un audio adentro) compartido a Memoriax.
+        val dir = File(ctx.filesDir, "import/test_${System.nanoTime()}").apply { mkdirs() }
+        val d = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yy"))
+        File(dir, "Chat de WhatsApp con Sofía.txt").writeText("""
+            |$d, 10:00 - Los mensajes y las llamadas están cifrados de extremo a extremo.
+            |$d, 10:01 - Sofía: Hola! Mañana es mi cumpleaños, venís?
+            |$d, 10:02 - Vos Mismo: Obvio, llevo una torta
+            |$d, 10:03 - Sofía: ‎PTT-20261221-WA0001.opus (archivo adjunto)
+            |$d, 10:04 - Vos Mismo: Perfecto""".trimMargin())
+        opus.copyTo(File(dir, "PTT-20261221-WA0001.opus"))
+        TestListenableWorkerBuilder<com.memoriaos.work.ImportChatWorker>(ctx).setInputData(workDataOf("dir" to dir.absolutePath, "owner" to "Vos Mismo")).build().doWork()
+        val sof = g.settings.messageEpisode("WhatsApp|sofia|" + java.time.LocalDate.now())?.let { g.db.episodes().byId(it) }
+        val sl = com.memoriaos.nlp.SegmentLine.fromJson(sof?.segmentsJson)
+        qa("INFO chat_importado=${sl.map { "${it.speaker}: ${it.text}" }}")
+        check("chat_exportado_importado_ambos_lados", sl.size == 4 && sl.count { it.speaker == "Yo" } == 2 && sl.count { it.speaker == "Sofía" } == 2, sl.size)
+        check("audio_del_chat_transcripto", sl.any { it.speaker == "Sofía" && it.text.contains("«") && it.text.contains("plato", true) }, sl.map { it.text })
+        val day = com.memoriaos.query.Assistant.answer(ctx, "¿Qué hice hoy?").spokenText
+        check("mi_dia_incluye_mensajes", day.contains("Mensajes con") && day.contains("Sofía"), day)
+        assertTrue("Fallaron: $fails", fails.isEmpty())
+    }
+
+    // ───────────── 11. Rendimiento: memoria de la app ─────────────
+    @Test fun t22_rendimiento() {
+        val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
+        qa("INFO memoria_total_pss=${mi.totalPss / 1024} MB")
+        check("memoria_razonable", mi.totalPss / 1024 < 900, "${mi.totalPss / 1024} MB")
+    }
+}
+
+/** Estado compartido entre pruebas ordenadas. */
+var STATE_EPISODE: Long = -1

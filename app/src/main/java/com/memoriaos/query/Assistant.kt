@@ -1,0 +1,182 @@
+package com.memoriaos.query
+
+import android.content.Context
+import kotlinx.coroutines.launch
+import com.memoriaos.graph
+import com.memoriaos.nlp.TextNorm
+import com.memoriaos.stt.SttFactory
+import com.memoriaos.work.Notifier
+import com.memoriaos.work.ProcessEpisodeWorker
+
+/**
+ * Una sola puerta para preguntar, por voz o escrito:
+ *  - lo que es de TU memoria (charlas, pendientes, personas) se responde en el teléfono, sin internet;
+ *  - cultura general ("¿qué edad tiene…?", "¿quién es…?") va a Wikidata/Wikipedia, si está permitido.
+ */
+object Assistant {
+    suspend fun answer(ctx: Context, text: String): QueryResult {
+        val g = ctx.graph
+        // Ayudas del día a día (sin tocar tu memoria): hora, clima, auto, rutinas, hilo perdido, tu día.
+        Clock.answer(text)?.let { return QueryResult.Text(it) }
+        if (MorningBrief.isRequest(text)) return QueryResult.Text(MorningBrief.build(ctx))
+        Weather.dayOf(text)?.let { return QueryResult.Text(Weather.answer(ctx, it)) }
+        if (Parking.isQuestion(text)) return Parking.answer(ctx)
+        VoiceAssistant.lostThread(text)?.let { return QueryResult.Text(it) }
+        DayDiary.dayOf(text)?.let { return QueryResult.Text(DayDiary.describe(ctx, it)) }
+        // Cuidado: "ayuda", "llamá a Laura", "estoy bien", "charlemos".
+        if (com.memoriaos.work.Companion.isCrisis(text)) { com.memoriaos.work.Companion.begin(ctx, text); return QueryResult.Text(com.memoriaos.work.Companion.crisisReply(ctx)) }
+        com.memoriaos.work.CallHelper.parse(text)?.let { return QueryResult.Text(com.memoriaos.work.CallHelper.ask(ctx, it)) }
+        if (com.memoriaos.work.FamilyAlert.isOk(text)) com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { return QueryResult.Text(it) }
+        com.memoriaos.work.Companion.reply(ctx, text)?.let { return QueryResult.Text(it) }
+        if (com.memoriaos.work.Companion.wantsStart(text)) return QueryResult.Text(com.memoriaos.work.Companion.begin(ctx, text))
+        // "Cuni, me llamo Carlos" / "decime Carlos": guarda tu nombre.
+        Regex("""^(?:me llamo|mi nombre es|llamame)\s+(\p{L}+(?:\s+\p{L}+)?)[.!]?$""", RegexOption.IGNORE_CASE).find(text.trim())
+            ?.takeIf { !it.groupValues[1].contains(Regex("(?i)\\b(la|el|que|como|cuando|donde|hora|si)\\b")) }?.let { m ->
+                val nm = m.groupValues[1].split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+                g.settings.ownerName = nm; g.settings.ownerNameAsked = true
+                return QueryResult.Text("¡Mucho gusto, $nm! Desde ahora te llamo así.")
+            }
+        SelfReport.answer(ctx, text)?.let { a ->
+            if (a.startsWith("Anotado")) com.memoriaos.work.FamilyAlert.cancel(ctx, null)
+            return QueryResult.Text(a)
+        }
+        DidIt.answer(ctx, text)?.let { return QueryResult.Text(it) }
+        val intent = g.queryEngine.parseIntent(text)
+        val web = WebKnowledge.parse(text)
+        if (web != null && intent is QueryIntent.Search) {
+            // "¿Quién es Juan?" y Juan está en tu memoria: eso no se busca afuera.
+            val who = when (web) { is WebKnowledge.Ask.WhoWhat -> web.what; else -> null }
+            if (who != null && g.queryEngine.resolvePerson(who).isNotEmpty()) return g.queryEngine.answer("datos de $who")
+            if (!g.settings.webAnswers) return QueryResult.Text("Las preguntas a internet están apagadas. Podés activarlas en Ajustes.")
+            if (!SttFactory.online(ctx)) return QueryResult.Text("Ahora no tengo internet para buscar eso.")
+            return QueryResult.Text(WebKnowledge.answer(web))
+        }
+        val r = g.queryEngine.answer(text)
+        // Nada en tu memoria y es una pregunta general: se averigua afuera (sólo viaja la pregunta).
+        if (r is QueryResult.NotFound && intent is QueryIntent.Search && GeneralAnswer.looksGeneral(text)) {
+            if (!g.settings.webAnswers) return QueryResult.Text("No encontré eso en tu memoria, y las preguntas a internet están apagadas en Ajustes.")
+            if (!SttFactory.online(ctx)) return QueryResult.Text("No encontré eso en tu memoria y ahora no tengo internet para averiguarlo.")
+            if (!GeneralAnswer.available(ctx)) return QueryResult.Text("No encontré eso en tu memoria. Para preguntas generales como esa, cargá tu cuenta de Cloudflare en Ajustes y te las respondo.")
+            return QueryResult.Text(GeneralAnswer.ask(ctx, text) ?: "No pude conseguir la respuesta en internet. Probá de nuevo en un rato.")
+        }
+        return r
+    }
+}
+
+/**
+ * Conversación por voz manos libres: "Cuni, ¿qué hablamos con Juan ayer?" → responde en voz alta y, si
+ * corresponde, repregunta "¿Querés un resumen o lo que dijo cada uno?". La respuesta se dice sin repetir
+ * "Cuni" dentro de los 25 s siguientes.
+ */
+object VoiceAssistant {
+    private const val FOLLOW_UP_MS = 30_000L
+    @Volatile private var pending: Pair<Long, Long>? = null   // (charla, vence)
+    // ── "¿Qué estaba diciendo?": tus últimas frases, SÓLO en memoria RAM y por 10 minutos. ──
+    private val recent = java.util.ArrayDeque<Pair<Long, String>>()
+    private val reLost = Regex("""\b(que (estaba|estabamos) (diciendo|hablando|por decir)|de que (estaba|estabamos) hablando|en que (estaba|estabamos)|que dije recien|perdi el hilo|que te estaba diciendo)\b""")
+
+    @Synchronized fun noteOwner(text: String, at: Long = System.currentTimeMillis()) {
+        val t = text.trim()
+        if (t.isBlank() || reLost.containsMatchIn(TextNorm.normalize(t))) return
+        recent.addLast(at to t)
+        val cut = System.currentTimeMillis() - 10 * 60_000L
+        while (recent.isNotEmpty() && (recent.first.first < cut || recent.size > 30)) recent.removeFirst()
+    }
+
+    @Synchronized fun lostThread(question: String): String? {
+        if (!reLost.containsMatchIn(TextNorm.normalize(question))) return null
+        val cut = System.currentTimeMillis() - 10 * 60_000L
+        val last = recent.filter { it.first >= cut }.map { it.second }
+            .filterNot { com.memoriaos.nlp.VoiceCommands.parse(it, requireWake = true) != null }.takeLast(3)
+        if (last.isEmpty()) return "No tengo nada tuyo de los últimos 10 minutos (sólo recuerdo frases cortas mientras Cuni está escuchando)."
+        return if (last.size == 1) "Lo último que dijiste fue: «${last[0]}»."
+        else "Lo último que dijiste fue: «${last.last()}». Antes: " + last.dropLast(1).reversed().joinToString(" ") { "«$it»" } + "."
+    }
+
+    /** Última respuesta dicha (para la pantalla y las pruebas). */
+    @Volatile var lastReply: String? = null; private set
+
+    suspend fun ask(ctx: Context, question: String) {
+        val g = ctx.graph
+        // Si tarda (internet), se avisa enseguida para que no quedes esperando en silencio; y nunca más de 25 s.
+        val waitCue = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            kotlinx.coroutines.delay(1_500)
+            g.tts.speak("Lo estoy buscando, un momento.", cooldownMs = 700)
+        }
+        var r = runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(25_000) { Assistant.answer(ctx, question) }
+                ?: QueryResult.Text("Internet está muy lento y no conseguí la respuesta. Preguntame de nuevo en un rato.")
+        }.getOrElse { QueryResult.Text("No pude responder: ${it.message}") }
+        waitCue.cancel()
+        if (r is QueryResult.Pending) {
+            reply(ctx, "Dame un momento, estoy terminando de transcribir la charla.")
+            ProcessEpisodeWorker.enqueueNow(ctx, r.episodeId)
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 4 * 60_000L) {
+                kotlinx.coroutines.delay(2_000)
+                if (g.db.episodes().byId(r.episodeId)?.processingStatus == com.memoriaos.data.ProcessingStatus.DONE.name) break
+            }
+            r = runCatching { Assistant.answer(ctx, question) }.getOrElse { QueryResult.Text("No pude responder: ${it.message}") }
+        }
+        when (r) {
+            is QueryResult.ConversationChoice -> { pending = r.episodeId to (System.currentTimeMillis() + FOLLOW_UP_MS); reply(ctx, r.spokenText) }
+            is QueryResult.BriefingResult -> reply(ctx, r.briefing.spoken())
+            is QueryResult.Pending -> reply(ctx, "Sigue transcribiéndose; preguntame de nuevo en un rato.")
+            is QueryResult.Place -> {
+                reply(ctx, r.spokenText)
+                val map = android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse("geo:${r.lat},${r.lon}?q=${r.lat},${r.lon}(Tu auto)")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                Notifier.post(ctx, Notifier.CH_BRIEF, 4_301, "Dónde estacionaste", r.spokenText + "\nTocá para abrir el mapa.",
+                    contentIntent = android.app.PendingIntent.getActivity(ctx, 4_301, map, android.app.PendingIntent.FLAG_IMMUTABLE))
+            }
+            else -> reply(ctx, r.spokenText)
+        }
+    }
+
+    /**
+     * ¿Esta frase responde a la repregunta? Devuelve true si la usó. Cuenta cuándo EMPEZASTE a decirla
+     * ([spokenAt]), no cuándo terminó de transcribirse: en un teléfono lento no se pierde la respuesta.
+     */
+    suspend fun onUtterance(ctx: Context, text: String, spokenAt: Long = System.currentTimeMillis()): Boolean {
+        // Sin repetir «Cuni»: "sí" a "¿Llamo a Laura?", "estoy bien" ante un aviso, y la charla en curso.
+        if (com.memoriaos.work.CallHelper.onReply(ctx, text)) return true
+        if (ctx.graph.settings.pendingAlert.isNotBlank() && com.memoriaos.work.FamilyAlert.isOk(text)) {
+            com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { reply(ctx, it) }; return true
+        }
+        if (com.memoriaos.work.Companion.active) {
+            com.memoriaos.work.Companion.reply(ctx, text)?.let { reply(ctx, it); return true }
+        }
+        val (episode, until) = pending ?: return false
+        if (spokenAt > until) { pending = null; return false }
+        val choice = choiceOf(text) ?: return false
+        pending = null
+        val engine = ctx.graph.queryEngine
+        when (choice) {
+            Choice.SUMMARY -> reply(ctx, engine.conversationSummary(episode))
+            Choice.EACH -> reply(ctx, engine.conversationBySpeaker(episode))
+            Choice.NONE -> reply(ctx, "Dale.")
+        }
+        return true
+    }
+
+    enum class Choice { SUMMARY, EACH, NONE }
+
+    fun choiceOf(text: String): Choice? {
+        val n = " " + TextNorm.normalize(text).replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim() + " "
+        return when {
+            Regex(""" (cada uno|cada una|que dijo|lo que dijeron|dijeron|todo|completo|completa|textual|palabra por palabra|las dos) """).containsMatchIn(n) -> Choice.EACH
+            Regex(""" (resumen|resumi|resumido|resumida|corto|corta|breve) """).containsMatchIn(n) -> Choice.SUMMARY
+            Regex(""" (nada|ninguno|no gracias|deja|dejalo|despues) """).containsMatchIn(n) -> Choice.NONE
+            else -> null
+        }
+    }
+
+    private fun reply(ctx: Context, text: String) {
+        lastReply = text
+        com.memoriaos.service.CommandLog.answered(text)
+        val g = ctx.graph
+        // Se contesta en voz alta; la notificación queda sólo si no se pudo hablar (o si es larga para leerla con calma).
+        val spoken = g.tts.speak(text)
+        if (!spoken || text.length > 260) Notifier.post(ctx, Notifier.CH_BRIEF, 4_300, "Cuni", text, tab = "inicio")
+    }
+}

@@ -1,0 +1,137 @@
+package com.memoriaos.nlp
+
+/** Órdenes dichas con la voz del dueño que se ejecutan en el momento (sin esperar al procesamiento nocturno). */
+object VoiceCommands {
+    private val trigger = Regex("""\b(recordame|recuerdame|recordarme|recorda que|acordame|haceme acordar|anota que|anotame|agenda que|agendame)\b""")
+    private const val WAKE = "(?:[ck]u+n+[ií]|[ck]uny|coon(?:ey|i)|memor[ií][aá](?:x|cs|ks|n)|memorías|memoria\\s+x)"
+    private val wake = Regex("""^(?:[\s¿¡]*(?:(?:che|oye|ey|dale)\s*,?\s+)?$WAKE\b[,.:]?\s*)""", RegexOption.IGNORE_CASE)
+
+    fun isReminder(text: String): Boolean = trigger.containsMatchIn(TextNorm.normalize(text))
+
+    /** La pista de vocabulario repetida en vez de lo dicho (alucinación): "Recordame, acordame, acordame…". */
+    fun looksLikePromptEcho(text: String): Boolean {
+        val t = TextNorm.tokens(text)
+        if (t.isEmpty()) return true
+        val kw = t.count { it in PROMPT_WORDS }
+        return kw >= 2 && kw * 2 >= t.size
+    }
+    private val PROMPT_WORDS = setOf("hola", "recordame", "acordame", "avisame", "vos", "memorian", "memoriax", "cuni", "whatsapp", "rioplatense", "castellano", "notas")
+
+    sealed class Command {
+        data class Reminder(val text: String) : Command()
+        /** "Ahora vas a escuchar a mamá" / "Guardá todo lo de mamá": graba y conserva todo lo de esa persona. */
+        data class StartPerson(val name: String) : Command()
+        /** "Listo, Cuni" / "Dejá de escuchar" (forget=false) o "Dejá de guardar a mamá" (forget=true). */
+        data class StopPerson(val name: String?, val forget: Boolean) : Command()
+        /** "Mandale un WhatsApp a Juan diciendo que llego tarde": deja el mensaje listo para enviar. */
+        data class Message(val channel: Channel, val name: String, val body: String) : Command()
+        /** "Cuni, ¿qué hablamos con Juan ayer?" / "Cuni, ¿qué edad tiene Meryl Streep?": pregunta en voz alta. */
+        data class Ask(val question: String) : Command()
+        /** "Cuni, dejé el pasaporte en el cajón" / "acordate que el de la ferretería se llama Carlos": dato para guardar. */
+        data class Note(val text: String) : Command()
+        /** "Cuni, estacioné acá": guardar dónde quedó el auto. */
+        object Parked : Command()
+    }
+    enum class Channel { WHATSAPP, EMAIL, ANY }
+
+    private const val L = "[\\p{L}]"
+    private const val NAME = "((?:(?:mi|la|el)\\s+)?(?:$L+)(?:\\s+$L+)?)"
+    // La palabra clave es "Cuni" (y sus transcripciones: "Kuni", "Cuny", "Cooney"). Se sigue aceptando el nombre
+    // anterior "Memoriax" ("memoriacs", "memoria x"), pero NUNCA "memoria" sola.
+    private val wakeAny = Regex("""\b(?:che\s+)?$WAKE\b[,.:]?\s*""", RegexOption.IGNORE_CASE)
+    private val wakeEnd = Regex("""[,.]?\s*$WAKE[.!?]*\s*$""", RegexOption.IGNORE_CASE)
+    private val startNatural = listOf(
+        Regex("""(?:ahora\s+|desde\s+ahora\s+)?vas\s+a\s+(?:escuchar|grabar)\s+a\s+$NAME""", RegexOption.IGNORE_CASE),
+        Regex("""guard[aá]\s+(?:todo\s+lo\s+(?:que\s+diga\s+)?de|todo\s+de|todos\s+los\s+audios\s+de|los\s+audios\s+de|sus\s+audios,?\s+de|la\s+voz\s+de|las\s+charlas\s+(?:con|de))\s+$NAME""", RegexOption.IGNORE_CASE),
+    )
+    private val startWithWake = Regex("""(?:escuch[aá]|grab[aá])\s+a\s+$NAME""", RegexOption.IGNORE_CASE)
+    private val stopForget = Regex("""(?:dej[aá]|par[aá])\s+de\s+guardar\s+(?:a|los\s+audios\s+de|lo\s+de|todo\s+lo\s+de)\s+$NAME""", RegexOption.IGNORE_CASE)
+    private val stopSession = Regex("""(?:dej[aá]|par[aá])\s+de\s+(?:escuchar|grabar)(?:\s+a\s+$NAME)?""", RegexOption.IGNORE_CASE)
+    private val stopWake = Regex("""^(?:listo|ya\s+est[aá]|terminamos|ya\s+terminamos)\b""", RegexOption.IGNORE_CASE)
+    /** "Cuni," al PRINCIPIO de la frase (también "che/oye Memoriax" o "Memoria," mal transcripto). */
+    // Al COMIENZO de la frase se aceptan además otras formas en que Whisper escribe «Cuni» ("Memorias,", "Memoria equis").
+    private const val WAKE_START = "(?:$WAKE|memorias|memoriaj|memoriak|memoria\\s+equis|memori\\s+ax)"
+    private val wakeStart = Regex("""^[\s¿¡]*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?$WAKE_START\b[,.:!?]?\s*""", RegexOption.IGNORE_CASE)
+
+    /** Sólo la palabra clave ("Cuni." / "Che, Cuni?"), sin pedido. */
+    fun isOnlyWake(text: String): Boolean {
+        val m = wakeStart.find(text) ?: return false
+        return text.substring(m.range.last + 1).replace(Regex("[\\s,.!?¿¡:]"), "").isEmpty()
+    }
+
+    /** Empieza con algo PARECIDO a «Cuni» ("Memoria", "Mi moriax", "Memorial"): vale la pena reconocerlo con más precisión. */
+    private val maybeWakeRe = Regex("""^\s*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?(?:memo\p{L}*|mi\s*mor\p{L}*|me\s+mor\p{L}*|nemor\p{L}*|[ck]u+n\p{L}{0,2}|[ck]oon\p{L}*|[gt]uni)\b""", RegexOption.IGNORE_CASE)
+    fun maybeWake(text: String) = maybeWakeRe.containsMatchIn(text)
+
+    /** ¿Dijo la palabra clave (aunque no se haya entendido la orden)? */
+    fun mentionsWake(text: String) = wakeAny.containsMatchIn(text) || wakeStart.containsMatchIn(text) || wakeEnd.containsMatchIn(text)
+    private val noteRe = Regex("""^(?:acordate|acuerdate|recorda|anota|anotá|guarda|guardá|registra|registrá)\s+que\s+(.{6,})""", RegexOption.IGNORE_CASE)
+    private val objectRe = Regex("""^(?:deje|dejé|guarde|guardé|puse|meti|metí|escondi|escondí)\s+(?:las|los|el|la|mis|mi)\s+.+\s(?:en|arriba de|abajo de|adentro de|al lado de|detras de|detrás de)\s.+""", RegexOption.IGNORE_CASE)
+    private val parkedRe = Regex("""^(?:estacion[eé]|dej[eé] (?:el|mi) (?:auto|coche|carro|moto)|el (?:auto|coche) (?:est[aá]|qued[oó]) ac[aá])(?=[\s,.!?]|$)""", RegexOption.IGNORE_CASE)
+    private val stopShort = Regex("""(?:listo|ya esta|terminamos|ya terminamos)\s+(?:de\s+)?(?:memori(?:a|i)(?:n|x|cs|ks)|[ck]un[iy])""")
+    private const val CH = "(whats\\s?app|wasap|guasap|wsp|wpp|watsap|mensaje|mail|e-?mail|correo)"
+    private val message1 = Regex("""(?:mand[aá]le|mandarle|envi[aá]le|enviarle|escrib[ií]le|escribirle|mand[aá]|envi[aá])\s+(?:un|una)\s+$CH,?\s+(?:a|al|para)\s+$NAME\s*[,:]?\s*(?:diciendo(?:le)?|que\s+diga|con\s+el\s+texto)?\s*(?:que\s+)?(.+)""", RegexOption.IGNORE_CASE)
+    private val message2 = Regex("""(?:mand[aá]le|mandarle|envi[aá]le|enviarle|escrib[ií]le|escribirle)\s+a\s+$NAME\s+(?:un|una|por)\s+$CH\s*[,:]?\s*(?:diciendo(?:le)?|que\s+diga)?\s*(?:que\s+)?(.+)""", RegexOption.IGNORE_CASE)
+    private val nameStop = setOf("que", "desde", "ahora", "y", "porque", "por", "para", "hasta", "a", "en", "con", "todo", "diciendo", "un", "una")
+    private val articles = Regex("""^(?:a\s+)?(?:mi|la|el|los|las)\s+""", RegexOption.IGNORE_CASE)
+
+    /** Interpreta una frase corta dicha con la voz del dueño. null = no es una orden. */
+    fun parse(raw: String, requireWake: Boolean = false): Command? {
+        val text = raw.trim().trimEnd('.', '!', '?')
+        val hasWake = wakeAny.containsMatchIn(text) || wakeStart.containsMatchIn(text) || wakeEnd.containsMatchIn(text)
+        // Con la palabra obligatoria, "recordame que te debo plata" dicho en una charla no es una orden.
+        if (requireWake && !hasWake) return null
+        val body = wakeEnd.replace(wakeAny.replace(wakeStart.replace(text, ""), ""), "").trim().trimStart(',', ' ')
+        val n = TextNorm.normalize(body)
+        // "Recordame mandarle un WhatsApp…" es un recordatorio, no un envío.
+        if (trigger.find(n)?.range?.first == 0) return Command.Reminder(clean(raw))
+        message1.find(body)?.let { m -> msg(m.groupValues[1], m.groupValues[2], m.groupValues[3])?.let { return it } }
+        message2.find(body)?.let { m -> msg(m.groupValues[2], m.groupValues[1], m.groupValues[3])?.let { return it } }
+        if (parkedRe.containsMatchIn(body)) return Command.Parked
+        noteRe.find(body)?.let { m -> return Command.Note(m.groupValues[1].trim().replaceFirstChar { it.uppercase() }) }
+        if (objectRe.containsMatchIn(body)) return Command.Note(body.replaceFirstChar { it.uppercase() })
+        stopForget.find(body)?.let { m -> cleanName(m.groupValues[1])?.let { return Command.StopPerson(it, forget = true) } }
+        stopSession.find(body)?.let { m -> return Command.StopPerson(cleanName(m.groupValues[1]), forget = false) }
+        if (hasWake && (stopWake.containsMatchIn(body) || body.isBlank() && Regex("""^\s*(?:listo|ya\s+est[aá]|terminamos)""", RegexOption.IGNORE_CASE).containsMatchIn(text)))
+            return Command.StopPerson(null, forget = false)
+        if (stopShort.matches(n)) return Command.StopPerson(null, forget = false)   // "listo de memoria" (mal transcripto)
+        for (r in startNatural) r.find(body)?.let { m -> cleanName(m.groupValues[1])?.let { return Command.StartPerson(it) } }
+        if (hasWake) startWithWake.find(body)?.let { m -> cleanName(m.groupValues[1])?.let { return Command.StartPerson(it) } }
+        if (isReminder(body)) return Command.Reminder(clean(raw))
+        // Cualquier otra cosa dicha empezando con "Cuni, …" es una pregunta.
+        wakeStart.find(text)?.let { m ->
+            val q = text.substring(m.range.last + 1).trim().trim('¿', '?', ' ')
+            if (TextNorm.tokens(q).size >= 2) return Command.Ask(q.replaceFirstChar { it.uppercase() })
+        }
+        return null
+    }
+
+    private fun msg(channel: String, name: String, bodyText: String): Command.Message? {
+        val who = cleanName(name) ?: return null
+        // El nombre toma hasta 2 palabras: si la 2ª no era parte del nombre, vuelve al mensaje ("a Juan llego tarde").
+        val rawWords = articles.replace(name.trim(), "").split(Regex("\\s+")).filter { it.isNotBlank() }
+        val kept = who.split(" ").size
+        val leftover = rawWords.drop(kept).filter { TextNorm.normalize(it) !in setOf("diciendo", "diciendole", "que") }
+        var b = (leftover.joinToString(" ") + " " + bodyText).trim().trim(',', '.', ':', ' ')
+        if (b.startsWith("que ", ignoreCase = true)) b = b.substring(4)
+        if (TextNorm.tokens(b).size < 2) return null
+        val ch = TextNorm.normalize(channel).replace(" ", "").let {
+            when { it.contains("mail") || it.contains("correo") -> Channel.EMAIL; it == "mensaje" -> Channel.ANY; else -> Channel.WHATSAPP }
+        }
+        return Command.Message(ch, who, b.replaceFirstChar { it.uppercase() } + if (b.last().isLetterOrDigit()) "." else "")
+    }
+
+    /** "a mi mamá que…" → "Mamá". Hasta 2 palabras, cortando en palabras que no son nombre. */
+    fun cleanName(raw: String?): String? {
+        raw ?: return null
+        val words = articles.replace(raw.trim(), "").split(Regex("\\s+")).filter { it.isNotBlank() }
+            .takeWhile { TextNorm.normalize(it) !in nameStop }.take(2)
+            .let { w -> if (w.size == 2 && !w[1].first().isUpperCase()) w.take(1) else w }   // "Juan llego…" ≠ "Juan Pérez"
+        if (words.isEmpty()) return null
+        val name = words.joinToString(" ") { w -> w.lowercase().replaceFirstChar { it.uppercase() } }
+        return name.takeIf { it.length >= 2 }
+    }
+
+    /** Texto limpio para la nota: sin "Cuni," al principio. */
+    fun clean(text: String): String = wake.replace(text.trim(), "").trim().replaceFirstChar { it.uppercase() }
+}

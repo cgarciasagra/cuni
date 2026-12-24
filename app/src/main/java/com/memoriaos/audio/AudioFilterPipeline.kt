@@ -1,0 +1,305 @@
+package com.memoriaos.audio
+
+import com.memoriaos.service.CaptureState
+
+/**
+ * Cascada de filtrado 100% local, ejecutada en el hilo de captura (frames de 32 ms).
+ *
+ *   Frame ─► [TTS gate] ─► Capa 1a VAD (Silero) ─► segmentador ─► Capa 1b música/TV ─► Capa 2 ancla de voz
+ *         ─► Capa 3 parlante ─► reglas de conversación (dueño presente) ─► EpisodeSink (WAV en disco)
+ *   Capa 4 (relevancia semántica KEEP/DISCARD) corre después, en ProcessEpisodeWorker, sobre el transcript.
+ *
+ * Regla central anti-TV: una voz ajena sólo se guarda si el DUEÑO habló dentro de los últimos 60 s.
+ * Si estás callado y la TV habla, nada toca el disco.
+ */
+data class PipelineConfig(
+    val vadStart: Float = 0.5f,
+    val vadEnd: Float = 0.35f,
+    val minSegmentMs: Int = 600,
+    val maxSegmentMs: Int = 15_000,
+    val hangoverMs: Int = 320,
+    val preRollMs: Int = 192,
+    val musicThreshold: Float = 0.5f,
+    val loudspeakerRejectThreshold: Float = 0.75f,
+    val ownerLookbackMs: Long = 60_000,
+    val minSpeechToStartMs: Long = 4_000,
+    val conversationEndMs: Long = 90_000,
+    val maxEpisodeMs: Long = 30 * 60_000L,
+    val ownerOnly: Boolean = false,
+) {
+    companion object {
+        /** @param ownerWindowMin minutos que una voz ajena sigue guardándose después de que hablaste (1, 2 o 5). */
+        fun forState(state: CaptureState, ownerOnly: Boolean, ownerWindowMin: Int = 2): PipelineConfig {
+            val window = ownerWindowMin.coerceIn(1, 10) * 60_000L
+            val base = PipelineConfig(ownerOnly = ownerOnly, ownerLookbackMs = window, conversationEndMs = maxOf(90_000L, window + 30_000L))
+            // En casa la TV es el enemigo #1: umbral de música más estricto y rechazo de parlante más agresivo.
+            return if (state == CaptureState.IDLE_HOME) base.copy(musicThreshold = 0.35f, loudspeakerRejectThreshold = 0.6f) else base
+        }
+    }
+}
+
+class SpeechSegment(
+    val startMs: Long,
+    val endMs: Long,
+    val samples: FloatArray,
+    val musicScore: Float,
+    val vadMean: Float,
+    val ownerSim: Float,
+    val isOwner: Boolean,
+    val loudspeakerScore: Float,
+) {
+    val durationMs get() = endMs - startMs
+    /** Para órdenes: tu voz segura o la continuación de tu frase. Si es false, sólo vale con la palabra «Cuni». */
+    @Volatile var trusted: Boolean = isOwner
+}
+
+interface EpisodeSink {
+    /** Devuelve el id del episodio. Puede bloquear (insert en Room); se llama fuera del main thread. */
+    fun onConversationStarted(startedAtMs: Long, forced: Boolean): Long
+    fun onSegment(episodeId: Long, segment: SpeechSegment)
+    fun onConversationEnded(episodeId: Long, endedAtMs: Long, ownerPresent: Boolean, speechMs: Long)
+    fun canAcceptMoreAudio(): Boolean
+}
+
+class PipelineStats {
+    @Volatile var framesSuppressedTts = 0L
+    @Volatile var droppedMusic = 0
+    @Volatile var droppedLoudspeaker = 0
+    @Volatile var droppedNoOwner = 0
+    @Volatile var droppedOwnerOnly = 0
+    @Volatile var droppedBudget = 0
+    @Volatile var keptSegments = 0
+    @Volatile var episodes = 0
+    @Volatile var lastOwnerSim = 0f
+}
+
+class AudioFilterPipeline(
+    private val vad: SileroVad,
+    private val music: MusicClassifier,
+    private val embedder: SpeakerEmbedder,
+    private val anchor: OwnerVoiceAnchor,
+    private val loudspeaker: LoudspeakerDetector,
+    private val ttsSuppressed: () -> Boolean,
+    private val sink: EpisodeSink,
+    startWallMs: Long,
+    private val onConversationActive: (Boolean) -> Unit,
+    /** Segmentos cortos de la voz del dueño, para detectar "recordame…" en el momento. */
+    private val onOwnerSegment: (SpeechSegment) -> Unit = {},
+) {
+    @Volatile var config = PipelineConfig()
+    /**
+     * Frase CORTA que podría ser tuya pero no alcanza el umbral (en <2,5 s la huella de voz es poco segura):
+     * típicamente el "Cuni," de "Cuni, recordame…" separado por la pausa de la coma. El detector de órdenes
+     * la guarda como posible comienzo y sólo la usa si enseguida llega una frase que SÍ es tuya.
+     */
+    @Volatile var onPrefixCandidate: ((SpeechSegment) -> Unit)? = null
+    /**
+     * Con la palabra clave obligatoria, una frase que se PARECE a tu voz pero no llega al umbral (celular lejos,
+     * ruido, voz cansada) también se mira: sólo cuenta si empieza con «Cuni», que en una charla o en la tele no aparece.
+     */
+    @Volatile var wakeOnlyCandidates = false
+    /** Reloj del AUDIO (ms): avanza con cada cuadro procesado, no con el reloj de pared. */
+    val audioClockMs: Long get() = now()
+
+    /** Inicio (ms) de la frase que se está escuchando ahora mismo, o null si hay silencio. */
+    val speakingSinceMs: Long? get() = if (open != null) openStartMs else null
+
+    /**
+     * Avisos en el momento: (true, inicio) al empezar una frase; (false, inicio) si esa frase NO va a llegar al
+     * detector de órdenes (corta, música, parlante o voz ajena). Así el detector sabe si tiene que esperarla.
+     */
+    @Volatile var speechEvents: ((opened: Boolean, startMs: Long) -> Unit)? = null
+
+    /** Diagnóstico (sólo pruebas): qué pasó con cada frase cerrada. */
+    @Volatile var trace: ((String) -> Unit)? = null
+
+    /**
+     * "Grabar esta charla": hasta este instante (reloj de pared) se guarda TODA la voz detectada,
+     * aunque el dueño no hable (médico, clase, reunión). La música/TV se sigue filtrando.
+     */
+    @Volatile var forcedUntilWallMs = 0L
+
+    /** Cerrar ya la charla en curso (p. ej. el usuario pregunta "¿qué dije?" y la quiere transcripta). */
+    @Volatile private var cutRequested = false
+    fun requestCut() { cutRequested = true }
+    private fun forced(now: Long) = now < forcedUntilWallMs
+    private var episodeForced = false
+    val stats = PipelineStats()
+
+    // Reloj por conteo de muestras: inmune a jitter de lectura y a cambios del reloj de pared.
+    private val t0 = startWallMs
+    private var framesSeen = 0L
+    private fun now() = t0 + framesSeen * FRAME_MS
+
+    private val preRoll = ArrayDeque<FloatArray>()
+    private var open: MutableList<FloatArray>? = null
+    private var openStartMs = 0L
+    private var silentFrames = 0
+    private var vadSum = 0f
+    private var musicSum = 0f
+    private var openCount = 0
+
+    private val pending = ArrayDeque<SpeechSegment>()
+    private var episodeId: Long? = null
+    private var episodeStartMs = 0L
+    private var lastOwnerSpeechMs = Long.MIN_VALUE / 2
+    private var ownerPresent = false
+    private var episodeSpeechMs = 0L
+
+    fun onFrame(frame: FloatArray) {
+        framesSeen++
+        val now = now()
+        if (cutRequested) {
+            cutRequested = false
+            if (open != null) closeSegment(now)
+            if (episodeId == null && pending.any { it.isOwner }) startEpisode(forced = false)  // habla corta todavía en espera
+            episodeId?.let { endEpisode(it, now) }
+            pending.clear()
+        }
+        if (ttsSuppressed()) {
+            // isSpeakingTTS o cooldown: nada de este audio se analiza ni se guarda.
+            stats.framesSuppressedTts++
+            discardOpen()
+            preRoll.clear()
+            vad.reset()
+            checkTimeouts(now)
+            return
+        }
+        val p = vad.probability(frame)
+        val m = music.onFrame(frame, p)
+        val cfg = config
+        val cur = open
+        if (cur == null) {
+            preRoll.addLast(frame.copyOf())
+            while (preRoll.size > cfg.preRollMs / FRAME_MS) preRoll.removeFirst()
+            if (p >= cfg.vadStart) {
+                open = preRoll.toMutableList()
+                openStartMs = now - preRoll.size * FRAME_MS
+                preRoll.clear()
+                speechEvents?.invoke(true, openStartMs)
+                silentFrames = 0; vadSum = p; musicSum = m; openCount = 1
+            }
+        } else {
+            cur.add(frame.copyOf())
+            vadSum += p; musicSum += m; openCount++
+            silentFrames = if (p < cfg.vadEnd) silentFrames + 1 else 0
+            if (silentFrames * FRAME_MS >= cfg.hangoverMs || cur.size * FRAME_MS >= cfg.maxSegmentMs) closeSegment(now)
+        }
+        checkTimeouts(now)
+    }
+
+    private var lastOwnerEndMs = Long.MIN_VALUE / 2
+
+    private fun discardOpen() { if (open != null) speechEvents?.invoke(false, openStartMs); open = null; silentFrames = 0 }
+
+    private fun closeSegment(now: Long) {
+        val frames = open ?: return
+        open = null
+        val startedAt = openStartMs
+        var offered = false
+        try { closeSegmentInner(frames, now) { offered = true } } finally { if (!offered) speechEvents?.invoke(false, startedAt) }
+    }
+
+    private fun closeSegmentInner(frames: MutableList<FloatArray>, now: Long, markOffered: () -> Unit) {
+        val cfg = config
+        val keep = (frames.size - maxOf(0, silentFrames - 2)).coerceAtLeast(0)
+        if (keep * FRAME_MS < cfg.minSegmentMs) { trace?.invoke("corta ${keep * FRAME_MS}ms"); return }
+        val samples = FloatArray(keep * FRAME_SAMPLES)
+        for (i in 0 until keep) System.arraycopy(frames[i], 0, samples, i * FRAME_SAMPLES, FRAME_SAMPLES)
+        val musicAvg = musicSum / openCount
+        val vadAvg = vadSum / openCount
+
+        // Capa 1b
+        if (musicAvg >= cfg.musicThreshold) { stats.droppedMusic++; trace?.invoke("musica ${keep * FRAME_MS}ms m=$musicAvg"); return }
+        // Capa 2
+        val sim = embedder.maxSimilarity(anchor.embedding, samples) ?: 0f
+        stats.lastOwnerSim = sim
+        val isOwner = sim >= anchor.threshold
+        // Capa 3 (sólo puede descartar voces ajenas; en modo "Grabar esta charla" no descarta: puede ser un altavoz de reunión)
+        val ls = loudspeaker.score(samples)
+        if (!isOwner && !forced(now) && ls >= cfg.loudspeakerRejectThreshold) { stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls"); return }
+
+        val seg = SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, samples, musicAvg, vadAvg, sim, isOwner, ls)
+        // Órdenes: tus frases de 0,5–10 s. Un pedacito corto pegado a tu frase anterior (la segunda mitad de
+        // "Mandale un WhatsApp a Juan, … diciendo que llego tarde") también va, aunque su huella sea menos segura:
+        // en frases cortas la comparación de voz es poco confiable.
+        val continuation = !isOwner && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.20f
+        trace?.invoke("frase ${seg.durationMs}ms sim=$sim owner=$isOwner cont=$continuation")
+        val wakeOnly = !isOwner && !continuation && wakeOnlyCandidates && seg.durationMs in 700..8_000 && sim >= anchor.threshold - 0.22f
+        seg.trusted = isOwner || continuation
+        if (((isOwner || continuation) && seg.durationMs in 500..10_000) || wakeOnly) { markOffered(); onOwnerSegment(seg) }
+        else if (!isOwner && seg.durationMs in 300..2_500 && sim >= anchor.threshold - 0.25f) onPrefixCandidate?.invoke(seg)
+        if (isOwner) lastOwnerEndMs = seg.endMs
+        route(seg, now)
+    }
+
+    private fun route(seg: SpeechSegment, now: Long) {
+        val cfg = config
+        if (seg.isOwner) lastOwnerSpeechMs = seg.endMs
+        val id = episodeId
+        if (id != null) { emit(id, seg); return }
+
+        pending.addLast(seg)
+        while (pending.isNotEmpty() && now - pending.first().endMs > cfg.ownerLookbackMs) pending.removeFirst()
+        if (forced(now)) { startEpisode(forced = true); return }
+        val hasOwner = pending.any { it.isOwner }
+        val speech = pending.sumOf { it.durationMs }
+        if (hasOwner && speech >= cfg.minSpeechToStartMs) startEpisode(forced = false)
+    }
+
+    private fun startEpisode(forced: Boolean) {
+        val first = pending.first()
+        val id = sink.onConversationStarted(first.startMs, forced)
+        episodeId = id
+        episodeForced = forced
+        episodeStartMs = first.startMs
+        ownerPresent = false
+        episodeSpeechMs = 0
+        stats.episodes++
+        val ownerTimes = pending.filter { it.isOwner }.map { it.endMs }
+        for (seg in pending) {
+            val nearOwner = forced || seg.isOwner || ownerTimes.any { kotlin.math.abs(it - seg.startMs) <= config.ownerLookbackMs }
+            if (nearOwner) emit(id, seg, skipOwnerCheck = true) else stats.droppedNoOwner++
+        }
+        pending.clear()
+        onConversationActive(true)
+    }
+
+    private fun emit(id: Long, seg: SpeechSegment, skipOwnerCheck: Boolean = false) {
+        val cfg = config
+        val isForced = forced(seg.endMs)
+        if (!seg.isOwner && !isForced) {
+            if (cfg.ownerOnly) { stats.droppedOwnerOnly++; return }
+            if (!skipOwnerCheck && seg.startMs - lastOwnerSpeechMs > cfg.ownerLookbackMs) { stats.droppedNoOwner++; return }
+        }
+        if (!sink.canAcceptMoreAudio()) { stats.droppedBudget++; return }
+        sink.onSegment(id, seg)
+        stats.keptSegments++
+        episodeSpeechMs += seg.durationMs
+        if (seg.isOwner) ownerPresent = true
+    }
+
+    private fun checkTimeouts(now: Long) {
+        val id = episodeId ?: return
+        val cfg = config
+        if (now - episodeStartMs >= cfg.maxEpisodeMs) { endEpisode(id, now); return }
+        if (forced(now)) return                         // grabación forzada: no se corta por silencio del dueño
+        if (episodeForced) { endEpisode(id, now); return } // terminó el modo forzado: se cierra ese episodio
+        if (now - lastOwnerSpeechMs >= cfg.conversationEndMs) endEpisode(id, now)
+    }
+
+    private fun endEpisode(id: Long, now: Long) {
+        episodeId = null
+        sink.onConversationEnded(id, now, ownerPresent, episodeSpeechMs)
+        onConversationActive(false)
+    }
+
+    /** Al detener la captura (privado, batería, térmico, stop): cierra lo abierto y finaliza el episodio. */
+    fun flush() {
+        val now = now()
+        if (open != null) closeSegment(now)
+        episodeId?.let { endEpisode(it, now) }
+        pending.clear()
+        preRoll.clear()
+    }
+}

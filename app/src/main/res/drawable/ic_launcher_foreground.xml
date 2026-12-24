@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícono Memorian: onda de voz en ámbar sobre índigo profundo (zona segura 66dp). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M36,46 L36,62" android:strokeColor="#F2B84B" android:strokeWidth="7" android:strokeLineCap="round"/>
+    <path android:pathData="M45,38 L45,70" android:strokeColor="#F2B84B" android:strokeWidth="7" android:strokeLineCap="round"/>
+    <path android:pathData="M54,32 L54,76" android:strokeColor="#FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"/>
+    <path android:pathData="M63,38 L63,70" android:strokeColor="#F2B84B" android:strokeWidth="7" android:strokeLineCap="round"/>
+    <path android:pathData="M72,46 L72,62" android:strokeColor="#F2B84B" android:strokeWidth="7" android:strokeLineCap="round"/>
+</vector>

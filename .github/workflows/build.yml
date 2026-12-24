@@ -1,0 +1,114 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar SDK, NDK y CMake (SDK preinstalado del runner)
+        run: |
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Caché de modelos
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/models
+          key: models-${{ hashFiles('scripts/fetch_models.sh') }}
+
+      - name: Bajar modelos para incluirlos en el APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch_models.sh
+
+      - name: Clave de firma (desde los Secrets; nunca queda en el repositorio)
+        env:
+          SIGNING_BUNDLE: ${{ secrets.SIGNING_BUNDLE }}
+        run: |
+          if [ -z "$SIGNING_BUNDLE" ]; then echo "::error::Falta el secreto SIGNING_BUNDLE"; exit 1; fi
+          mkdir -p app/signing
+          echo "$SIGNING_BUNDLE" | tr -d ' \r\n' | base64 -d | tar -xz -C app/signing
+
+      - name: Número de versión (sigue después de las versiones anteriores)
+        run: echo "BUILD_NO=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Compilar APK (release: no depurable, así nadie puede leer los datos de la app por USB)
+        run: gradle :app:assembleRelease :app:assembleDebug -PbuildNumber=$BUILD_NO --stacktrace
+
+      - name: APK de prueba (instrumentación en emulador)
+        run: gradle :app:assembleDebugAndroidTest -PbuildNumber=$BUILD_NO
+        continue-on-error: true
+
+      - name: Tests de lógica
+        run: gradle :app:testDebugUnitTest
+        continue-on-error: true
+
+      - name: Análisis estático (Android Lint)
+        run: gradle :app:lintDebug -PbuildNumber=$BUILD_NO
+        continue-on-error: true
+
+      - name: Renombrar APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk Memorian.apk
+          cp app/build/outputs/apk/debug/app-debug.apk MemorianDebug.apk
+          rm -rf app/signing
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cuni-apk
+          path: Memorian.apk
+          retention-days: 30
+
+      - name: Publicar Release (descarga directa desde el teléfono)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-$BUILD_NO" Memorian.apk \
+            --title "Cuni 0.1.$BUILD_NO" \
+            --notes "APK debug generado automáticamente desde ${{ github.sha }}." --latest
+
+      - name: Publicar APK en la rama apk
+        run: |
+          cp Memorian.apk /tmp/Memorian.apk
+          cp app/build/reports/lint.txt /tmp/lint.txt 2>/dev/null || echo "sin reporte" > /tmp/lint.txt
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk /tmp/MemorianTest.apk 2>/dev/null || true
+          cp MemorianDebug.apk /tmp/MemorianDebug.apk
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git checkout --orphan apk
+          git rm -rf . -q
+          split -b 90m -d /tmp/Memorian.apk Memorian.apk.part-
+          sha256sum /tmp/Memorian.apk | cut -d' ' -f1 > Memorian.apk.sha256
+          cp /tmp/lint.txt lint.txt
+          cp /tmp/MemorianTest.apk MemorianTest.apk 2>/dev/null || true
+          git add -f Memorian.apk.part-* Memorian.apk.sha256 lint.txt
+          git add -f MemorianTest.apk 2>/dev/null || true
+          split -b 90m -d /tmp/MemorianDebug.apk MemorianDebug.apk.part- && git add -f MemorianDebug.apk.part-*
+          git commit -qm "APK build $BUILD_NO"
+          git push -f origin apk

@@ -1,0 +1,16 @@
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+.DS_Store
+*.apk
+app/src/main/assets/models/
+
+# Clave de firma: vive SOLO en los Secrets de GitHub
+app/signing/
+*.jks
+*.keystore
+signing.properties
