@@ -18,7 +18,7 @@ import java.net.URL
  */
 object GeneralAnswer {
     private const val MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-    private val question = Regex("""^\s*(?:que|quien|quienes|cual|cuales|cuanto|cuanta|cuantos|cuantas|cuando|donde|como|por que|para que|es verdad|sabes|decime|contame|explicame)\b""")
+    private val question = Regex("""^\s*(?:(?:de|en|a|con|para|por|desde|hasta|sobre)\s+)?(?:que|quien|quienes|cual|cuales|cuanto|cuanta|cuantos|cuantas|cuando|donde|como|por que|para que|es verdad|sabes|decime|contame|explicame)\b""")
     /** Cosas de tu vida: eso no se le pregunta a internet. */
     private val personal = Regex("""\b(dije|dijo|dijeron|hablamos|hable|hablo|me conto|mi |mis |yo |tengo que|quedamos|recorda|anote|guarde|deje|estacione|tome)\b""")
 

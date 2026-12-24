@@ -259,6 +259,8 @@ class LogicTest {
         val G = com.memoriaos.query.GeneralAnswer
         assertTrue(G.looksGeneral("¿Cuál es la capital de Australia?"))
         assertTrue(G.looksGeneral("¿Cuántos litros tiene un galón?"))
+        assertTrue(G.looksGeneral("¿De qué color es el cielo?"))
+        assertTrue(G.looksGeneral("¿En qué año llegó el hombre a la luna?"))
         assertFalse(G.looksGeneral("¿Qué me dijo Juan ayer?"))
         assertFalse(G.looksGeneral("¿Dónde dejé las llaves?"))
         assertFalse(G.looksGeneral("planos"))

@@ -570,6 +570,8 @@ class FullSystemTest {
         check("me_escuchas", oye.startsWith("Sí, te escucho"), oye)
         check("hola", hola.startsWith("¡Hola"), hola)
         check("que_podes_hacer", quien.startsWith("Soy Cuni"), quien)
+        val cielo = A.answer(ctx, "¿De qué color es el cielo?").spokenText
+        check("pregunta_general_con_de", !cielo.startsWith("No tengo nada guardado"), cielo)
         // Pregunta general sin respuesta en la memoria: nunca "No encontré nada"; explica qué hace falta (o responde).
         val gen = A.answer(ctx, "¿Cuál es la capital de Australia?").spokenText
         qa("INFO pregunta_general=$gen")
