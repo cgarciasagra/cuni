@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.memoriaos.graph
+import com.memoriaos.ui.theme.MemorianTheme
 import com.memoriaos.service.MemoryForegroundService
 
 /**
