@@ -36,6 +36,7 @@ object Assistant {
                 g.settings.ownerName = nm; g.settings.ownerNameAsked = true
                 return QueryResult.Text("¡Mucho gusto, $nm! Desde ahora te llamo así.")
             }
+        SmallTalk.answer(ctx, text)?.let { return QueryResult.Text(it) }
         SelfReport.answer(ctx, text)?.let { a ->
             if (a.startsWith("Anotado")) com.memoriaos.work.FamilyAlert.cancel(ctx, null)
             return QueryResult.Text(a)

@@ -553,7 +553,7 @@ class FullSystemTest {
         com.memoriaos.work.CallHelper.onReply(ctx, "no")
         val charla = A.answer(ctx, "Charlemos").spokenText
         qa("INFO charla=$charla")
-        check("charla_responde", charla.isNotBlank() && !charla.startsWith("No encontré"), charla)
+        check("charla_responde", charla.isNotBlank() && !charla.startsWith("No tengo nada guardado"), charla)
         g.settings.pendingAlert = "quiet|quiet_test|prueba|${System.currentTimeMillis() + 900_000}"
         val bien = A.answer(ctx, "Estoy bien").spokenText
         check("estoy_bien_cancela_aviso", g.settings.pendingAlert.isBlank() && bien.contains("no aviso"), bien)
@@ -562,10 +562,18 @@ class FullSystemTest {
         val mal = A.answer(ctx, "¿Qué edad tiene Mirda Ledrad?").spokenText
         qa("INFO nombre_mal_escrito=$mal")
         check("nombre_mal_escrito_se_encuentra", mal.contains("Mirtha Legrand") && mal.contains("años"), mal)
+        // Trato cotidiano: nunca "no encontré nada sobre me escuchás".
+        val oye = A.answer(ctx, "¿Me escuchás?").spokenText
+        val hola = A.answer(ctx, "Hola, Cuni").spokenText
+        val quien = A.answer(ctx, "¿Qué podés hacer?").spokenText
+        qa("INFO trato: $oye | $hola | ${quien.take(60)}")
+        check("me_escuchas", oye.startsWith("Sí, te escucho"), oye)
+        check("hola", hola.startsWith("¡Hola"), hola)
+        check("que_podes_hacer", quien.startsWith("Soy Cuni"), quien)
         // Pregunta general sin respuesta en la memoria: nunca "No encontré nada"; explica qué hace falta (o responde).
         val gen = A.answer(ctx, "¿Cuál es la capital de Australia?").spokenText
         qa("INFO pregunta_general=$gen")
-        check("pregunta_general_no_queda_muda", !gen.startsWith("No encontré nada") && gen.isNotBlank(), gen)
+        check("pregunta_general_no_queda_muda", !gen.startsWith("No tengo nada guardado") && gen.isNotBlank(), gen)
         // Clima (ubicación de prueba: Buenos Aires).
         mockLocation()
         val clima = A.answer(ctx, "¿Cómo va a estar el tiempo mañana?").spokenText

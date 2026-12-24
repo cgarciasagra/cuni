@@ -66,7 +66,7 @@ sealed interface QueryResult {
     data class Ambiguous(val candidates: List<PersonEntity>) : QueryResult {
         override val spokenText get() = "¿A quién te referís: ${candidates.joinToString(", ") { it.displayName }}?"
     }
-    data class NotFound(val what: String) : QueryResult { override val spokenText get() = "No encontré nada sobre $what." }
+    data class NotFound(val what: String) : QueryResult { override val spokenText get() = "No tengo nada guardado sobre «${what.trim().trimEnd('?', '.', ' ').trimStart('¿')}». Si me preguntabas otra cosa, decímelo de otra forma." }
     data class Text(override val spokenText: String) : QueryResult
     data class SearchResults(val hits: List<MemoryChunkEntity>, override val spokenText: String) : QueryResult
     /** La charla todavía se está grabando o transcribiendo: la UI la cierra, la procesa ya y vuelve a preguntar. */
