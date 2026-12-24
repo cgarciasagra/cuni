@@ -176,6 +176,14 @@ class VoiceCommandDetector(
         // 1º el reconocedor de Google del teléfono (preciso, rápido y sin internet); si no está, Whisper.
         var engine = "Google"
         var text = runCatching { runBlocking { GoogleStt.transcribe(ctx, pcm) } }.getOrNull().orEmpty()
+        // Control: si Google devolvió muy pocas palabras para lo que duró la frase (cortó en una pausa), se usa Whisper.
+        val audioSec = pcm.size / 16_000f
+        if (text.isNotBlank() && audioSec > 2.5f && text.trim().split(Regex("\\s+")).size < audioSec * 0.8f) {
+            trace?.invoke("Google entendió poco («$text» en ${"%.1f".format(audioSec)} s): pruebo Whisper")
+            val s0 = ensureLoaded()
+            val w = s0?.let { runCatching { runBlocking { it.transcribeBatch(listOf(pcm), if (usingBase) PROMPT else null).firstOrNull().orEmpty() } }.getOrDefault("") }.orEmpty()
+            if (w.trim().split(Regex("\\s+")).size > text.trim().split(Regex("\\s+")).size + 1) { text = w; engine = "Whisper" }
+        }
         if (text.isBlank()) {
             engine = "Whisper"
             val s = ensureLoaded() ?: return

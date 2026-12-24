@@ -105,8 +105,18 @@ object GoogleStt {
                         runCatching { pipe[0].close() }
                         if (cont.isActive) cont.resume(text?.trim()?.takeIf { it.isNotEmpty() })
                     }
+                    // Sesión "segmentada": el reconocedor NO corta en la primera pausa; entrega cada tramo y avisa al final.
+                    // (Sin esto, una pausa después de "Cuni, …" dejaba sólo las primeras palabras.)
+                    val parts = ArrayList<String>()
                     r.setRecognitionListener(object : RecognitionListener {
-                        override fun onResults(results: Bundle) = finish(results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                        override fun onSegmentResults(segmentResults: Bundle) {
+                            segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { parts += it.trim() }
+                        }
+                        override fun onEndOfSegmentedSession() = finish(parts.joinToString(" ").ifBlank { null })
+                        override fun onResults(results: Bundle) {
+                            val t = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                            finish((parts + listOfNotNull(t)).joinToString(" ").ifBlank { null })
+                        }
                         override fun onError(error: Int) {
                             lastError = "reconocer: error $error"
                             // Idioma no instalado: queda marcado para pedir la descarga.
@@ -131,6 +141,9 @@ object GoogleStt {
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
                         putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, bias)
+                        putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4_000L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 4_000L)
                     }
                     runCatching { r.startListening(intent) }.onFailure { lastError = it.message; finish(null); return@suspendCancellableCoroutine }
                     thread(name = "google-stt-feed") {
