@@ -50,7 +50,7 @@ object VoiceCommands {
     private val stopWake = Regex("""^(?:listo|ya\s+est[aá]|terminamos|ya\s+terminamos)\b""", RegexOption.IGNORE_CASE)
     /** "Cuni," al PRINCIPIO de la frase (también "che/oye Memoriax" o "Memoria," mal transcripto). */
     // Al COMIENZO de la frase se aceptan además otras formas en que Whisper escribe «Cuni» ("Memorias,", "Memoria equis").
-    private const val WAKE_START = "(?:$WAKE|memorias|memoriaj|memoriak|memoria\\s+equis|memori\\s+ax)"
+    private const val WAKE_START = "(?:$WAKE|memorias|memoriaj|memoriak|memoria\\s+equis|memori\\s+ax|memor[ií]\\s+e\\s*x|memor[ií]\\s+ex)"
     private val wakeStart = Regex("""^[\s¿¡]*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?$WAKE_START\b[,.:!?]?\s*""", RegexOption.IGNORE_CASE)
 
     /** Sólo la palabra clave ("Cuni." / "Che, Cuni?"), sin pedido. */
