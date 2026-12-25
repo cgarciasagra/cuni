@@ -50,7 +50,7 @@ object VoiceCommands {
     private val stopWake = Regex("""^(?:listo|ya\s+est[aá]|terminamos|ya\s+terminamos)\b""", RegexOption.IGNORE_CASE)
     /** "Cuni," al PRINCIPIO de la frase (también "che/oye Memoriax" o "Memoria," mal transcripto). */
     // Al COMIENZO de la frase se aceptan además otras formas en que Whisper escribe «Cuni» ("Memorias,", "Memoria equis").
-    private const val WAKE_START = "(?:$WAKE|memorias|memoriaj|memoriak|memoria\\s+equis|memori\\s+ax|memor[ií]\\s+e\\s*x|memor[ií]\\s+ex)"
+    private const val WAKE_START = "(?:$WAKE|memorias|memoriaj|memoriak|memoria\\s+equis|memori\\s+ax|memor[ií]\\s+e\\s*x|memor[ií]\\s+ex|uni(?=\\s*,))"
     private val wakeStart = Regex("""^[\s¿¡]*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?$WAKE_START\b[,.:!?]?\s*""", RegexOption.IGNORE_CASE)
 
     /** Sólo la palabra clave ("Cuni." / "Che, Cuni?"), sin pedido. */
@@ -62,6 +62,24 @@ object VoiceCommands {
     /** Empieza con algo PARECIDO a «Cuni» ("Memoria", "Mi moriax", "Memorial"): vale la pena reconocerlo con más precisión. */
     private val maybeWakeRe = Regex("""^\s*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?(?:memo\p{L}*|mi\s*mor\p{L}*|me\s+mor\p{L}*|nemor\p{L}*|[ck]u+n\p{L}{0,2}|[ck]oon\p{L}*|[gt]uni)\b""", RegexOption.IGNORE_CASE)
     fun maybeWake(text: String) = maybeWakeRe.containsMatchIn(text)
+
+    private val wakeSoundAlikes = setOf("cuni", "kuni", "cuny", "kuny", "coni", "cunni", "cumi", "kumi", "uni", "conmi", "cuñi", "cunis", "cooney", "cooni", "qni", "cuini", "puni", "tuni")
+    /** Una frase de UNA palabra (o "con mi") que suena como "Cuni". Sólo se usa con frases muy cortas. */
+    fun soundsLikeWake(text: String): Boolean {
+        val w = TextNorm.normalize(text).replace(Regex("[^a-zñ ]"), "").trim()
+        if (w.isEmpty() || w.split(' ').size > 2) return false
+        val joined = w.replace(" ", "")
+        if (joined in wakeSoundAlikes) return true
+        return joined.length in 3..6 && editDistance(joined, "cuni") <= 1
+    }
+    private fun editDistance(a: String, b: String): Int {
+        val d = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) d[i][0] = i
+        for (j in 0..b.length) d[0][j] = j
+        for (i in 1..a.length) for (j in 1..b.length)
+            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+        return d[a.length][b.length]
+    }
 
     /** ¿Dijo la palabra clave (aunque no se haya entendido la orden)? */
     fun mentionsWake(text: String) = wakeAny.containsMatchIn(text) || wakeStart.containsMatchIn(text) || wakeEnd.containsMatchIn(text)

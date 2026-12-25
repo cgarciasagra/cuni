@@ -320,7 +320,7 @@ class FullSystemTest {
     }
 
     /** Pasa frases tuyas por el detector de órdenes real (Whisper + pista) y devuelve lo que entendió. */
-    private fun feedCommand(file: String): List<String> {
+    private fun feedCommand(file: String, waitSec: Long = 300): List<String> {
         val a = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
         val vad = SileroVad(g.ortEnv, g.models.sileroVad)
         val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
@@ -331,13 +331,14 @@ class FullSystemTest {
             onUtterance = { t -> synchronized(heard) { heard += "UTT:$t" }; latch.countDown() })
         val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false },
             EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, { detector.offer(it) })
+        p.wakeOnlyCandidates = true
         p.trace = { t -> qa("INFO cascada[$file] $t") }
         detector.trace = { t -> qa("INFO detector[$file] $t") }
         detector.speakingSince = { p.speakingSinceMs }; detector.audioClock = { p.audioClockMs }; p.speechEvents = { o, st -> detector.onSpeechEvent(o, st) }; p.onPrefixCandidate = { detector.offerPrefix(it) }
         val f = FloatArray(FRAME_SAMPLES)
         fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
         feed(FloatArray(8_000)); feed(audio(file)); feed(FloatArray(32_000)); p.flush()
-        latch.await(300, TimeUnit.SECONDS)
+        latch.await(waitSec, TimeUnit.SECONDS)
         var n = -1
         while (synchronized(heard) { heard.size } != n) { n = synchronized(heard) { heard.size }; Thread.sleep(8_000) }   // por si llega en partes
         detector.close(); vad.close(); emb.close()
@@ -739,6 +740,37 @@ class FullSystemTest {
     }
 
     // ───────────── 11. Rendimiento: memoria de la app ─────────────
+    // ───────── 21b. «Cuni» con voz real: sola, con pregunta y con lo que hiciste; y el botón ─────────
+    @Test fun t21b_cuni_por_voz() = runBlocking {
+        val fails = mutableListOf<String>()
+        fun check(name: String, ok: Boolean, detail: Any? = "") { qa((if (ok) "PASS " else "FAIL ") + name + " " + detail); if (!ok) fails += name }
+        val A = com.memoriaos.query.Assistant
+        com.memoriaos.service.CommandLog.clear()
+        val solo = feedCommand("sim/cuni_solo.wav", waitSec = 45)
+        val log1 = com.memoriaos.service.CommandLog.entries.value.firstOrNull()
+        qa("INFO cuni_solo heard=$solo log=$log1")
+        check("cuni_sola_responde_te_escucho", log1?.outcome?.startsWith("Te escucho") == true, log1)
+        synchronized(actions) { actions.clear() }
+        val hora = feedCommand("sim/cuni_hora.wav")
+        val askH = synchronized(actions) { actions.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Ask>().firstOrNull() }
+        val ansH = askH?.let { A.answer(ctx, it.question).spokenText }
+        qa("INFO cuni_hora heard=$hora ask=$askH -> $ansH")
+        check("cuni_que_hora_es_por_voz", ansH != null && (ansH.startsWith("Son las") || ansH.startsWith("Es la")), ansH)
+        synchronized(actions) { actions.clear() }
+        val past = feedCommand("sim/cuni_pastilla.wav")
+        val askP = synchronized(actions) { actions.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Ask>().firstOrNull() }
+        val ansP = askP?.let { A.answer(ctx, it.question).spokenText }
+        qa("INFO cuni_pastilla heard=$past ask=$askP -> $ansP")
+        check("cuni_pastilla_por_voz", ansP != null && (ansP.startsWith("Anotado") || ansP.contains("tomaste") || ansP.contains("pastilla")), ansP)
+        g.settings.selfReportsJson = "[]"
+        // El botón: abre, graba (en el emulador hay silencio), dice que no escuchó y no se cae.
+        val before = android.os.Process.myPid()
+        ctx.startActivity(android.content.Intent(ctx, com.memoriaos.ui.ListenActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        Thread.sleep(16_000)
+        check("boton_no_se_cae", android.os.Process.myPid() == before)
+        assertTrue("Fallaron: $fails", fails.isEmpty())
+    }
+
     @Test fun t22_rendimiento() {
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         qa("INFO memoria_total_pss=${mi.totalPss / 1024} MB")

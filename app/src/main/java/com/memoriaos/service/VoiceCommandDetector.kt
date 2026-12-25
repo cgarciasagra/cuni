@@ -171,8 +171,10 @@ class VoiceCommandDetector(
         val g = ctx.graph
         // Modelo base: con la pista de vocabulario reconoce "recordame" sin inventar comandos (medido con
         // frases positivas y negativas). Tiny queda de respaldo y SIN pista, porque con pista alucina el comando.
-        // Voz lejana o baja: se lleva a un volumen parejo antes de reconocer.
-        val pcm = normalizeGain(samples)
+        // Voz lejana o baja: se lleva a un volumen parejo antes de reconocer. Y una frase muy corta ("Cuni.") se rodea
+        // de silencio: medido con el reconocedor, sin eso devuelve NADA; con eso entiende "¡Cuni!".
+        val pcm = padShort(normalizeGain(samples))
+        val shortPhrase = samples.size < 16_000 * 1.2
         // 1º el reconocedor de Google del teléfono (preciso, rápido y sin internet); si no está, Whisper.
         var engine = "Google"
         var text = runCatching { runBlocking { GoogleStt.transcribe(ctx, pcm) } }.getOrNull().orEmpty()
@@ -212,7 +214,8 @@ class VoiceCommandDetector(
         val requireWake = g.settings.requireWakeWord || !trusted
         var cmd = VoiceCommands.parse(text, requireWake)
         // "Cuni" sola: "Te escucho" y lo próximo que digas (8 s) va como pedido, sin repetir la palabra.
-        if (VoiceCommands.isOnlyWake(text)) {
+        // Una sola palabra corta que SUENA como "Cuni" ("con mi", "Kuni") también vale: equivocarse sólo cuesta un "te escucho".
+        if (VoiceCommands.isOnlyWake(text) || (shortPhrase && VoiceCommands.soundsLikeWake(text))) {
             log(text, "Te escucho: esperando el pedido")
             openWake(withName("Te escucho", "decime."))
             return
@@ -224,7 +227,7 @@ class VoiceCommandDetector(
         trace?.invoke("entendí «$text» → ${cmd?.javaClass?.simpleName ?: "nada"} (${sttMs} ms)")
         if (!trusted) {
             // Voz que no es segura que sea la tuya: sólo una orden con «Cuni». Del resto no se guarda nada.
-            if (VoiceCommands.isOnlyWake(text)) { log(text, "Te escucho · voz dudosa"); openWake(withName("Te escucho", "decime.")); return }
+            if (VoiceCommands.isOnlyWake(text) || (shortPhrase && VoiceCommands.soundsLikeWake(text))) { log(text, "Te escucho · voz dudosa"); openWake(withName("Te escucho", "decime.")); return }
             if (cmd == null && inWake(startWall)) { closeWake(); cmd = VoiceCommands.parse("Cuni, $text", true) }
             if (cmd == null && VoiceCommands.mentionsWake(text)) { log(text, "Dijo «Cuni» pero no entendí · voz dudosa"); openWake(withName("No te entendí", "¿me lo repetís?")); return }
             if (cmd == null) { log("(otra voz o voz dudosa)", "Ignorada: no dijo «Cuni»"); return }
@@ -260,6 +263,14 @@ class VoiceCommandDetector(
         const val WAIT_MS = 300L
         const val MAX_SAMPLES = 15 * 16_000
         const val CLOUD_PROMPT = "Cuni, ¿qué hora es? Cuni, recordame mañana a las 9 llamar a Juan. Cuni, mandale un WhatsApp a mamá. Cuni, haceme un resumen."
+
+        /** Frases de menos de 1,5 s: 0,5 s de silencio antes y 1 s después (el reconocedor no entiende audios tan cortos). */
+        fun padShort(x: FloatArray): FloatArray {
+            if (x.size >= 24_000) return x
+            val out = FloatArray(8_000 + x.size + 16_000)
+            System.arraycopy(x, 0, out, 8_000, x.size)
+            return out
+        }
 
         /** Sube el volumen de una frase dicha bajo o lejos (pico a ~0,9; como mucho ×10, para no inflar el ruido). */
         fun normalizeGain(x: FloatArray): FloatArray {

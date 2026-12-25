@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.memoriaos.graph
+import kotlin.concurrent.thread
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import com.memoriaos.ui.theme.MemorianTheme
@@ -99,42 +100,87 @@ class ListenActivity : ComponentActivity() {
         }
         // Libera el micrófono de la escucha continua y arranca.
         runCatching { startService(Intent(this, MemoryForegroundService::class.java).setAction(MemoryForegroundService.ACTION_SUSPEND)) }
-        window.decorView.postDelayed({ start() }, 350)
+        window.decorView.postDelayed({ start() }, 450)
     }
 
+    @Volatile private var recording: Thread? = null
+
+    /**
+     * Graba tu voz con el micrófono de Cuni (sin depender del reconocedor del sistema, que en algunos teléfonos falla
+     * apenas arranca) y la reconoce con lo mejor disponible: Cloudflare (Whisper grande) → Google del teléfono → Whisper.
+     */
     private fun start() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            status.value = "Este teléfono no tiene reconocedor de voz. Escribí tu pregunta en Inicio."; return
+        if (recording != null) return
+        status.value = "Te escucho…"
+        recording = thread(name = "cuni-boton") {
+            val pcm = recordUntilSilence()
+            runOnUiThread { recording = null; level.value = 0f }
+            if (pcm == null) { runOnUiThread { retry() }; return@thread }
+            runOnUiThread { status.value = "Pensando…" }
+            val text = kotlinx.coroutines.runBlocking { transcribe(pcm) }
+            runOnUiThread {
+                if (text.isNullOrBlank()) retry() else deliver(text)
+            }
         }
-        val r = SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { status.value = "Te escucho…" }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) { level.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f) }
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { status.value = "Pensando…" }
-            override fun onPartialResults(partial: Bundle) {
-                partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { heard.value = it }
+    }
+
+    /** Hasta 1,2 s de silencio después de hablar (o 12 s como máximo). null si no habló o no hubo micrófono. */
+    private fun recordUntilSilence(): FloatArray? {
+        val rate = 16_000
+        val minBuf = android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
+        var rec: android.media.AudioRecord? = null
+        // El micrófono puede tardar un instante en liberarse de la escucha continua: se reintenta.
+        repeat(6) {
+            if (rec == null) runCatching {
+                @Suppress("MissingPermission")
+                val r = android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                    android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, rate))
+                if (r.state == android.media.AudioRecord.STATE_INITIALIZED) { r.startRecording(); rec = r } else { r.release(); Thread.sleep(250) }
+            }.onFailure { Thread.sleep(250) }
+        }
+        val r = rec ?: run { runOnUiThread { status.value = "No pude usar el micrófono" }; return null }
+        val frame = ShortArray(320)   // 20 ms
+        val out = ArrayList<Short>(rate * 12)
+        var noise = 0f; var frames = 0; var spoke = false; var silentMs = 0; var totalMs = 0
+        try {
+            while (!isFinishing && totalMs < 12_000) {
+                val n = r.read(frame, 0, frame.size)
+                if (n <= 0) continue
+                var sum = 0.0
+                for (k in 0 until n) { sum += frame[k] * frame[k].toDouble() }
+                val rms = kotlin.math.sqrt(sum / n).toFloat()
+                frames++; totalMs += 20
+                if (frames <= 10) { noise = (noise * (frames - 1) + rms) / frames; continue }   // 200 ms para medir el ruido
+                val speech = rms > maxOf(noise * 2.8f, 350f)
+                runOnUiThread { level.value = (rms / 4000f).coerceIn(0f, 1f) }
+                if (speech) { spoke = true; silentMs = 0 } else if (spoke) silentMs += 20
+                if (spoke) for (k in 0 until n) out += frame[k]
+                if (!spoke && totalMs > 7_000) break          // no dijo nada
+                if (spoke && silentMs >= 1_200) break         // terminó de hablar
+                if (!spoke) noise = noise * 0.95f + rms * 0.05f
             }
-            override fun onResults(results: Bundle) {
-                val text = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (text.isBlank()) { retry(); return }
-                deliver(text)
+        } finally { runCatching { r.stop() }; r.release() }
+        if (!spoke || out.size < rate / 3) return null
+        return FloatArray(out.size) { out[it] / 32768f }
+    }
+
+    private suspend fun transcribe(pcm: FloatArray): String? {
+        val g = graph
+        val audio = com.memoriaos.service.VoiceCommandDetector.normalizeGain(pcm)
+        val online = com.memoriaos.stt.SttFactory.online(this)
+        if (online && g.settings.cloudflareAccountId.isNotBlank()) {
+            g.secrets.get(com.memoriaos.stt.SttFactory.TOKEN_KEY)?.let { token ->
+                runCatching {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000) {
+                        com.memoriaos.stt.CloudflareStt(g.settings.cloudflareAccountId, token, com.memoriaos.service.VoiceCommandDetector.CLOUD_PROMPT, 9_000).transcribe(audio)
+                    }
+                }.getOrNull()?.trim()?.takeIf { it.isNotBlank() && !com.memoriaos.nlp.VoiceCommands.looksLikePromptEcho(it) }?.let { return it }
             }
-            override fun onError(error: Int) {
-                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) retry()
-                else { status.value = "No pude escucharte. Probá de nuevo."; graph.tts.speak("No pude escucharte. Probá de nuevo.") }
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-AR")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
-            if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, arrayListOf("Cuni", "recordame", "pastilla", "WhatsApp"))
-        })
+        }
+        com.memoriaos.stt.GoogleStt.transcribe(this, audio)?.let { return it }
+        return runCatching {
+            com.memoriaos.stt.SttFactory.create(this, g.profile, g.models, g.settings, g.secrets)?.transcribe(audio)?.trim()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     private var retried = false
@@ -143,8 +189,7 @@ class ListenActivity : ComponentActivity() {
         retried = true
         status.value = "No te escuché bien, ¿me lo repetís?"
         graph.tts.speak("No te escuché bien, ¿me lo repetís?")
-        recognizer?.destroy(); recognizer = null
-        window.decorView.postDelayed({ start() }, 2_400)
+        window.decorView.postDelayed({ start() }, 2_600)
     }
 
     /** Se responde acá mismo, en grande y en voz alta. Sólo un mensaje de WhatsApp/mail necesita abrir la app. */
@@ -152,7 +197,6 @@ class ListenActivity : ComponentActivity() {
         done = true
         heard.value = "«$text»"
         status.value = "Pensando…"
-        recognizer?.destroy(); recognizer = null
         val started = System.currentTimeMillis()
         lifecycleScope.launch {
             val r = com.memoriaos.query.AskRouter.handle(this@ListenActivity, text)

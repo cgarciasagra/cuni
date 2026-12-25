@@ -33,7 +33,7 @@ private fun norm(t: String) = TextNorm.normalize(t).replace(Regex("[^a-z0-9ñ ]"
 
 // ───────────────────────── Hora y fecha (sin internet) ─────────────────────────
 object Clock {
-    private val reTime = Regex("""\b(que hora es|que horas son|decime la hora|me decis la hora|que hora tenes)\b""")
+    private val reTime = Regex("""\b(que hora es|que horas son|que ahora es|que ahora son|que hora sera|decime la hora|deci la hora|me decis la hora|que hora tenes|me das la hora|sabes la hora|la hora por favor)\b""")
     private val reDate = Regex("""\b(que dia es|que fecha es|a que fecha estamos|en que dia estamos|que dia de la semana|a cuanto estamos|en que mes estamos|en que ano estamos)\b""")
     private val reUntil = Regex("""\bcuanto(?:s dias)? falta(?:n)? para (?:el |la |mi )?(navidad|ano nuevo|fin de ano|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b""")
     private val days = mapOf("lunes" to DayOfWeek.MONDAY, "martes" to DayOfWeek.TUESDAY, "miercoles" to DayOfWeek.WEDNESDAY,

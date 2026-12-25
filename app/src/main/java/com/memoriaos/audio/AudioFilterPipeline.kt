@@ -203,7 +203,17 @@ class AudioFilterPipeline(
     private fun closeSegmentInner(frames: MutableList<FloatArray>, now: Long, markOffered: () -> Unit) {
         val cfg = config
         val keep = (frames.size - maxOf(0, silentFrames - 2)).coerceAtLeast(0)
-        if (keep * FRAME_MS < cfg.minSegmentMs) { trace?.invoke("corta ${keep * FRAME_MS}ms"); return }
+        if (keep * FRAME_MS < cfg.minSegmentMs) {
+            // "Cuni" dicho solo dura menos de medio segundo: no se guarda en la charla, pero el detector lo mira
+            // (sólo vale si dice la palabra clave). Antes se descartaba y "Cuni" sola no respondía nunca.
+            if (wakeOnlyCandidates && keep * FRAME_MS >= 280 && vadSum / openCount >= 0.5f) {
+                val short = FloatArray(keep * FRAME_SAMPLES)
+                for (i in 0 until keep) System.arraycopy(frames[i], 0, short, i * FRAME_SAMPLES, FRAME_SAMPLES)
+                val seg = SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, short, 0f, vadSum / openCount, 0f, false, 0f)
+                markOffered(); onOwnerSegment(seg)
+            } else trace?.invoke("corta ${keep * FRAME_MS}ms")
+            return
+        }
         val samples = FloatArray(keep * FRAME_SAMPLES)
         for (i in 0 until keep) System.arraycopy(frames[i], 0, samples, i * FRAME_SAMPLES, FRAME_SAMPLES)
         val musicAvg = musicSum / openCount
