@@ -424,6 +424,15 @@ internal fun MainActivity.SettingsScreen() {
                 }, modifier = Modifier.padding(top = 8.dp)) { Text("Bajar el castellano") }
             }
             Spacer(Modifier.height(8.dp))
+            var brain by remember { mutableStateOf(s.aiBrain) }
+            val cfOk = s.cloudflareAccountId.isNotBlank() && graph.secrets.has(com.memoriaos.stt.SttFactory.TOKEN_KEY)
+            MCard(padding = 0.dp) {
+                SettingRow("Cerebro de IA (como el asistente de Google)",
+                    if (!cfOk) "Falta cargar tu cuenta de Cloudflare (más abajo, en Transcripción). Sin eso Cuni sólo entiende frases fijas."
+                    else "Entiende cualquier pedido dicho a tu manera y responde con tus charlas. Viajan a Cloudflare sólo tu frase y los fragmentos relacionados. Sin internet, te avisa.",
+                    res = R.drawable.ic_shield, trailing = { Switch(brain && cfOk, { brain = it; s.aiBrain = it }, enabled = cfOk) })
+            }
+            Spacer(Modifier.height(8.dp))
             // Qué se guardó y qué se descartó (para entender si una charla quedó incompleta).
             val svc by com.memoriaos.service.MemoryForegroundService.ui.collectAsState()
             svc.stats?.let { st ->

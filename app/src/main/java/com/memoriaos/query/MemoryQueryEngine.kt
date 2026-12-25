@@ -392,5 +392,20 @@ class MemoryQueryEngine(private val db: MemoriaDatabase, private val embedder: H
         return QueryResult.SearchResults(ranked, "Lo más cercano es del ${dayFmt.format(day)}: ${top.text.lines().take(2).joinToString(" ").take(200)}")
     }
 
+    /** Los fragmentos de tus charlas más relacionados con la pregunta (para que la IA responda con ellos). */
+    suspend fun retrieve(text: String, limit: Int = 8): List<com.memoriaos.data.MemoryChunkEntity> {
+        val toks = TextNorm.contentTokens(text).map(HashedEmbedder::stem).filter { it.length >= 3 }.distinct().take(10)
+        if (toks.isEmpty()) return emptyList()
+        val fts = toks.joinToString(" OR ") { "$it*" }
+        val candidates = runCatching { db.chunks().search(fts, 120) }.getOrDefault(emptyList())
+        if (candidates.isEmpty()) return emptyList()
+        val q = embedder.embed(text)
+        val now = System.currentTimeMillis()
+        return candidates.map { c ->
+            val days = (now - c.createdAt) / 86_400_000.0
+            c to (0.65 * embedder.cosine(q, embedder.fromBytes(c.embeddingVec)) + 0.35 * exp(-days / 30.0))
+        }.sortedByDescending { it.second }.take(limit).map { it.first }
+    }
+
     private fun dueText(due: Long?) = due?.let { " (" + dayFmt.format(Instant.ofEpochMilli(it).atZone(zone).toLocalDate()) + ")" } ?: ""
 }

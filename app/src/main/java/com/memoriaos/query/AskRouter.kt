@@ -12,12 +12,12 @@ import com.memoriaos.work.ProcessEpisodeWorker
 object AskRouter {
     data class Reply(val text: String, val speak: Boolean = true, val needsApp: Boolean = false)
 
-    suspend fun handle(ctx: Context, raw: String): Reply {
+    suspend fun handle(ctx: Context, raw: String, allowAi: Boolean = true): Reply {
         val q = raw.trim()
         if (q.isBlank()) return Reply("No te escuché. Probá de nuevo.")
         val g = ctx.graph
         return when (val cmd = VoiceCommands.parse(q)) {
-            is VoiceCommands.Command.Ask -> handle(ctx, cmd.question)
+            is VoiceCommands.Command.Ask -> handle(ctx, cmd.question, allowAi)
             is VoiceCommands.Command.Message -> Reply("Abro el mensaje para ${cmd.name}.", needsApp = true)
             is VoiceCommands.Command.StartPerson -> { com.memoriaos.work.PersonCapture.start(ctx, cmd.name, announce = true)
                 Reply("Listo: guardo todo lo de ${cmd.name} desde ahora.", speak = false) }
@@ -31,7 +31,7 @@ object AskRouter {
                 Reply("Anotado: $text", speak = false)
             }
             null -> {
-                val r = runCatching { Assistant.answer(ctx, q) }.getOrElse { QueryResult.Text("No pude responder: ${it.message}") }
+                val r = runCatching { Assistant.answer(ctx, q, allowAi) }.getOrElse { QueryResult.Text("No pude responder: ${it.message}") }
                 Reply(when (r) {
                     is QueryResult.BriefingResult -> r.briefing.spoken()
                     else -> r.spokenText

@@ -14,8 +14,18 @@ import com.memoriaos.work.ProcessEpisodeWorker
  *  - cultura general ("¿qué edad tiene…?", "¿quién es…?") va a Wikidata/Wikipedia, si está permitido.
  */
 object Assistant {
-    suspend fun answer(ctx: Context, text: String): QueryResult {
+    suspend fun answer(ctx: Context, text: String, allowAi: Boolean = true): QueryResult {
         val g = ctx.graph
+        // Seguridad primero, siempre en el teléfono (sin internet también): crisis, "ayuda", "llamá a…", "estoy bien".
+        if (com.memoriaos.work.Companion.isCrisis(text)) { com.memoriaos.work.Companion.begin(ctx, text); return QueryResult.Text(com.memoriaos.work.Companion.crisisReply(ctx)) }
+        com.memoriaos.work.CallHelper.parse(text)?.let { return QueryResult.Text(com.memoriaos.work.CallHelper.ask(ctx, it)) }
+        if (com.memoriaos.work.FamilyAlert.isOk(text)) com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { return QueryResult.Text(it) }
+        // El cerebro de IA (como el asistente de Google). Sin internet: se avisa, no se responde a medias.
+        if (allowAi && AiBrain.configured(ctx)) {
+            if (!SttFactory.online(ctx)) return QueryResult.Text(AiBrain.OFFLINE)
+            AiBrain.handle(ctx, text)?.let { return QueryResult.Text(it) }
+            // Si la IA no respondió (cupo del día agotado, error), siguen las reglas del teléfono.
+        }
         // Ayudas del día a día (sin tocar tu memoria): hora, clima, auto, rutinas, hilo perdido, tu día.
         Clock.answer(text)?.let { return QueryResult.Text(it) }
         if (MorningBrief.isRequest(text)) return QueryResult.Text(MorningBrief.build(ctx))
@@ -85,6 +95,12 @@ object VoiceAssistant {
         while (recent.isNotEmpty() && (recent.first.first < cut || recent.size > 200)) recent.removeFirst()
     }
 
+    /** Lo que dijiste en los últimos [minutes] minutos (para la IA). */
+    @Synchronized fun recentLines(minutes: Int): List<Pair<Long, String>> {
+        val cut = System.currentTimeMillis() - minutes * 60_000L
+        return recent.filter { it.first >= cut }.filterNot { com.memoriaos.nlp.VoiceCommands.parse(it.second, requireWake = true) != null }
+    }
+
     private val reAgo = Regex("""\b(?:que|de que)\s+(?:dije|hable|estuve diciendo|estuve hablando|hablaba|decia|dijimos|hablamos|estabamos hablando)\b.*?\b(?:hace\s+(\d+|un|una|uno|dos|tres|cuatro|cinco|diez|quince|veinte|media)\s*(minutos?|min|horas?|rato|ratito)|(recien|hace poco|hace un rato|hace un ratito))""")
     private val nums = mapOf("un" to 1, "una" to 1, "uno" to 1, "dos" to 2, "tres" to 3, "cuatro" to 4, "cinco" to 5, "diez" to 10, "quince" to 15, "veinte" to 20, "media" to 30)
 
@@ -138,8 +154,8 @@ object VoiceAssistant {
         val g = ctx.graph
         // Si tarda (internet), se avisa enseguida para que no quedes esperando en silencio; y nunca más de 25 s.
         val waitCue = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-            kotlinx.coroutines.delay(1_500)
-            g.tts.speak("Lo estoy buscando, un momento.", cooldownMs = 700)
+            kotlinx.coroutines.delay(4_000)
+            g.tts.speak("Un momento.", cooldownMs = 700)
         }
         var r = runCatching {
             kotlinx.coroutines.withTimeoutOrNull(25_000) { Assistant.answer(ctx, question) }
@@ -185,6 +201,8 @@ object VoiceAssistant {
         if (ctx.graph.settings.pendingAlert.isNotBlank() && com.memoriaos.work.FamilyAlert.isOk(text)) {
             com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { reply(ctx, it) }; return true
         }
+        // La IA te hizo una pregunta: tu respuesta sigue la charla sin repetir «Cuni».
+        if (System.currentTimeMillis() < AiBrain.followUntil && AiBrain.configured(ctx)) { ask(ctx, text); return true }
         if (com.memoriaos.work.Companion.active) {
             com.memoriaos.work.Companion.reply(ctx, text)?.let { reply(ctx, it); return true }
         }

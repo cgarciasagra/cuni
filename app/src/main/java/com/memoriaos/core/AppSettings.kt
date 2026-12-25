@@ -243,6 +243,11 @@ class AppSettings(context: Context) {
     fun alertSent(key: String) = prefs.getBoolean("alert_sent_$key", false)
     fun markAlertSent(key: String) = prefs.edit().putBoolean("alert_sent_$key", true).apply()
 
+    /** Cerebro de IA (Cloudflare) para entender cualquier pedido. Necesita la cuenta de Cloudflare cargada. */
+    var aiBrain: Boolean
+        get() = prefs.getBoolean("ai_brain", true)
+        set(v) = prefs.edit().putBoolean("ai_brain", v).apply()
+
     var myNames: Set<String>
         get() = prefs.getStringSet("my_names", emptySet()) ?: emptySet()
         set(v) = prefs.edit().putStringSet("my_names", v).apply()

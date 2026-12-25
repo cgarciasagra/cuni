@@ -562,6 +562,8 @@ class FullSystemTest {
         val mal = A.answer(ctx, "¿Qué edad tiene Mirda Ledrad?").spokenText
         qa("INFO nombre_mal_escrito=$mal")
         check("nombre_mal_escrito_se_encuentra", mal.contains("Mirtha Legrand") && mal.contains("años"), mal)
+        // Sin Cloudflare cargado el cerebro de IA no se activa: siguen las reglas (no hay mensaje de "sin internet").
+        check("ia_apagada_sin_cloudflare", !com.memoriaos.query.AiBrain.configured(ctx))
         // "¿Qué dije hace 5 minutos?"
         com.memoriaos.query.VoiceAssistant.noteOwner("Mañana tengo que llevar el auto al taller", System.currentTimeMillis() - 5 * 60_000L)
         val hace = A.answer(ctx, "¿Qué dije hace 5 minutos?").spokenText
