@@ -94,8 +94,18 @@ object VoiceCommands {
     private val articles = Regex("""^(?:a\s+)?(?:mi|la|el|los|las)\s+""", RegexOption.IGNORE_CASE)
 
     /** Interpreta una frase corta dicha con la voz del dueño. null = no es una orden. */
+    private val notVocative = setOf("uno", "una", "unos", "unas", "como", "cual", "cuna", "cine", "casi", "cosa", "cada", "cara", "cura",
+        "cubo", "nada", "nene", "nena", "mami", "papi", "hijo", "hija", "bueno", "dale", "cine", "cuando", "unir", "anis", "nunca", "cumpli")
+    /** "Unic, …", "Kunni, …": la primera palabra, seguida de coma, suena como "Cuni" → se toma como la palabra clave. */
+    private fun fuzzyVocative(text: String): String? {
+        val m = Regex("""^[\s¿¡]*(?:che\s+)?([\p{L}]{3,6})\s*,\s*(.+)$""").find(text) ?: return null
+        val w = TextNorm.normalize(m.groupValues[1])
+        if (w in notVocative || editDistance(w, "cuni") > 2) return null
+        return "Cuni, " + m.groupValues[2]
+    }
+
     fun parse(raw: String, requireWake: Boolean = false): Command? {
-        val text = raw.trim().trimEnd('.', '!', '?')
+        val text = raw.trim().trimEnd('.', '!', '?').let { t -> if (wakeStart.containsMatchIn(t)) t else fuzzyVocative(t) ?: t }
         val hasWake = wakeAny.containsMatchIn(text) || wakeStart.containsMatchIn(text) || wakeEnd.containsMatchIn(text)
         // Con la palabra obligatoria, "recordame que te debo plata" dicho en una charla no es una orden.
         if (requireWake && !hasWake) return null

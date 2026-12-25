@@ -225,6 +225,10 @@ class LogicTest {
         assertEquals(null, V.parse("Coni vino ayer a casa", true))
         assertEquals(null, V.parse("Pusimos la cuna del bebé", true))
         assertTrue(V.parse("Memoriax, ¿qué hora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)   // el nombre anterior sigue andando
+        assertTrue(V.parse("Unic, que ahora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
+        assertTrue(V.parse("Uni que vara es", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
+        assertEquals(null, V.parse("Uno, nunca sabe qué pasa", true))
+        assertEquals(null, V.parse("Mami, vení", true))
     }
 
     @Test fun selfReports() {
