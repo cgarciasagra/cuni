@@ -562,6 +562,14 @@ class FullSystemTest {
         val mal = A.answer(ctx, "¿Qué edad tiene Mirda Ledrad?").spokenText
         qa("INFO nombre_mal_escrito=$mal")
         check("nombre_mal_escrito_se_encuentra", mal.contains("Mirtha Legrand") && mal.contains("años"), mal)
+        // "Recuérdame llamar a mamá en 5 minutos": alarma a los 5 minutos y confirmación hablada natural.
+        val rid = g.episodes.createQuickNote("Recuérdame llamar a mamá en 5 minutos")
+        TestListenableWorkerBuilder<com.memoriaos.work.ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to rid)).build().doWork()
+        val ritem = g.db.actionItems().forEpisode(rid).firstOrNull()
+        val rsaid = g.settings.recentTtsTexts().lastOrNull { it.contains("te lo recuerdo", true) }.orEmpty()
+        qa("INFO recordatorio5=${ritem?.description} due=${ritem?.dueAt?.let { (it - System.currentTimeMillis()) / 1000 }}s dijo=$rsaid")
+        check("recordatorio_en_5_minutos", ritem?.dueAt != null && (ritem.dueAt!! - System.currentTimeMillis()) in 240_000L..330_000L, ritem?.dueAt)
+        check("confirma_en_5_minutos", rsaid.contains("en 5 minutos") || rsaid.contains("en 4 minutos"), rsaid)
         // Sin Cloudflare cargado el cerebro de IA no se activa: siguen las reglas (no hay mensaje de "sin internet").
         check("ia_apagada_sin_cloudflare", !com.memoriaos.query.AiBrain.configured(ctx))
         // "¿Qué dije hace 5 minutos?"

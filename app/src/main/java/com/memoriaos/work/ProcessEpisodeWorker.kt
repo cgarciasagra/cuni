@@ -313,13 +313,24 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun confirmNote(item: com.memoriaos.data.ActionItemEntity?, text: String) {
         val g = applicationContext.graph
         val due = item?.dueAt
-        val whenText = due?.let {
-            java.text.SimpleDateFormat("EEEE d 'a las' HH:mm", java.util.Locale("es", "AR")).format(java.util.Date(it))
+        // Cómo lo diría una persona: "en 5 minutos", "hoy a las 18:30", "mañana a las 9:00", "el lunes 29 a las 10:00".
+        val whenText = due?.let { d ->
+            val z = java.time.ZoneId.systemDefault()
+            val mins = ((d - System.currentTimeMillis() + 30_000L) / 60_000L).toInt()
+            val t = java.time.Instant.ofEpochMilli(d).atZone(z)
+            val days = java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(z), t.toLocalDate())
+            val hm = java.time.format.DateTimeFormatter.ofPattern("H:mm").format(t)
+            when {
+                mins in 0..59 -> if (mins <= 1) "en un minuto" else "en $mins minutos"
+                days == 0L -> "hoy a las $hm"
+                days == 1L -> "mañana a las $hm"
+                else -> java.time.format.DateTimeFormatter.ofPattern("'el' EEEE d 'a las' H:mm", java.util.Locale("es", "AR")).format(t)
+            }
         }
-        val title = if (whenText != null) "Te lo recuerdo el $whenText" else "Anotado"
+        val title = if (whenText != null) "Te lo recuerdo $whenText" else "Anotado"
         val body = item?.description ?: text
         val phrase = when {
-            whenText != null -> "Listo${g.settings.ownerName.takeIf { it.isNotBlank() }?.let { ", $it" } ?: ""}, te lo recuerdo el $whenText: ${item?.description ?: text}."
+            whenText != null -> "Listo${g.settings.ownerName.takeIf { it.isNotBlank() }?.let { ", $it" } ?: ""}, te lo recuerdo $whenText: ${item?.description ?: text}. Va a sonar como alarma."
             item != null -> "Lo anoté, pero no entendí para cuándo. Queda en Pendientes."
             else -> "Listo, lo anoté."
         }

@@ -2,7 +2,7 @@ package com.memoriaos.nlp
 
 /** Órdenes dichas con la voz del dueño que se ejecutan en el momento (sin esperar al procesamiento nocturno). */
 object VoiceCommands {
-    private val trigger = Regex("""\b(recordame|recuerdame|recordarme|recorda que|acordame|haceme acordar|anota que|anotame|agenda que|agendame)\b""")
+    private val trigger = Regex("""\b(recordame|recuerdame|recordarme|recorda que|acordame|haceme acordar|anota que|anotame|agenda que|agendame|avisame(?= (?:en|dentro de|a las|manana|pasado|el|esta|hoy)\b)|despertame)\b""")
     private const val WAKE = "(?:[ck]u+n+[ií]|[ck]uny|coon(?:ey|i)|memor[ií][aá](?:x|cs|ks|n)|memorías|memoria\\s+x)"
     private val wake = Regex("""^(?:[\s¿¡]*(?:(?:che|oye|ey|dale)\s*,?\s+)?$WAKE\b[,.:]?\s*)""", RegexOption.IGNORE_CASE)
 
