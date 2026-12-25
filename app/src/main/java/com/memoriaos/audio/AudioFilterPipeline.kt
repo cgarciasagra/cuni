@@ -217,7 +217,13 @@ class AudioFilterPipeline(
         val isOwner = sim >= anchor.threshold
         // Capa 3 (sólo puede descartar voces ajenas; en modo "Grabar esta charla" no descarta: puede ser un altavoz de reunión)
         val ls = loudspeaker.score(samples)
-        if (!isOwner && !forced(now) && ls >= cfg.loudspeakerRejectThreshold) { stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls"); return }
+        // Sólo se descarta como "parlante/TV" una voz que claramente NO es la tuya. Tu voz de lejos o con eco puede
+        // parecer parlante: si se parece a la tuya, o sigue a una frase tuya dentro de una charla, se guarda.
+        val nearOwnerVoice = sim >= anchor.threshold - 0.15f
+        val followsOwner = episodeId != null && openStartMs - lastOwnerEndMs in 0..2_500
+        if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && ls >= cfg.loudspeakerRejectThreshold) {
+            stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls"); return
+        }
 
         val seg = SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, samples, musicAvg, vadAvg, sim, isOwner, ls)
         // Órdenes: tus frases de 0,5–10 s. Un pedacito corto pegado a tu frase anterior (la segunda mitad de
@@ -235,14 +241,14 @@ class AudioFilterPipeline(
 
     private fun route(seg: SpeechSegment, now: Long) {
         val cfg = config
-        if (seg.isOwner) lastOwnerSpeechMs = seg.endMs
+        if (seg.isOwner || seg.ownerSim >= anchor.threshold - 0.10f) lastOwnerSpeechMs = seg.endMs
         val id = episodeId
         if (id != null) { emit(id, seg); return }
 
         pending.addLast(seg)
         while (pending.isNotEmpty() && now - pending.first().endMs > cfg.ownerLookbackMs) pending.removeFirst()
         if (forced(now)) { startEpisode(forced = true); return }
-        val hasOwner = pending.any { it.isOwner }
+        val hasOwner = pending.any { it.isOwner || it.ownerSim >= anchor.threshold - 0.10f }
         val speech = pending.sumOf { it.durationMs }
         if (hasOwner && speech >= cfg.minSpeechToStartMs) startEpisode(forced = false)
     }

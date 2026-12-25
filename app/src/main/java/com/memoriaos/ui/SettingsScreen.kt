@@ -424,6 +424,20 @@ internal fun MainActivity.SettingsScreen() {
                 }, modifier = Modifier.padding(top = 8.dp)) { Text("Bajar el castellano") }
             }
             Spacer(Modifier.height(8.dp))
+            // Qué se guardó y qué se descartó (para entender si una charla quedó incompleta).
+            val svc by com.memoriaos.service.MemoryForegroundService.ui.collectAsState()
+            svc.stats?.let { st ->
+                MCard {
+                    Text("Desde que empezó a escuchar", style = MaterialTheme.typography.titleSmall)
+                    Text("Frases guardadas: ${st.keptSegments}\n" +
+                        "Descartadas por parecer TV o parlante: ${st.droppedLoudspeaker}\n" +
+                        "Descartadas por música: ${st.droppedMusic}\n" +
+                        "Voces ajenas sin vos cerca: ${st.droppedNoOwner + st.droppedOwnerOnly}\n" +
+                        "Parecido de la última frase con tu voz: ${(st.lastOwnerSim * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             MCard {
                 if (heard.isEmpty()) Text("Todavía nada en los últimos 30 minutos. Decí, por ejemplo, «Cuni, ¿qué hora es?» con la escucha activa y acá vas a ver qué entendí y cuánto tardé.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
