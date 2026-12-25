@@ -581,7 +581,7 @@ class FullSystemTest {
             TestListenableWorkerBuilder<com.memoriaos.work.ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to vid)).build().doWork()
             val it2 = g.db.actionItems().forEpisode(vid).firstOrNull()
             qa("INFO variante «$frase» → «${it2?.description}» due=${it2?.dueAt != null}")
-            check("variante_${tarea.replace(' ', '_')}", it2?.dueAt != null && it2.description.contains(tarea, true), "${it2?.description} ${it2?.dueAt}")
+            check("variante_${tarea.replace(' ', '_')}", it2?.dueAt != null && it2.description.contains(tarea, true) && !Regex("a las \\d").containsMatchIn(it2.description), "${it2?.description} ${it2?.dueAt}")
         }
         // Sin Cloudflare cargado el cerebro de IA no se activa: siguen las reglas (no hay mensaje de "sin internet").
         check("ia_apagada_sin_cloudflare", !com.memoriaos.query.AiBrain.configured(ctx))
