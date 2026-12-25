@@ -152,6 +152,8 @@ object VoiceCommands {
             t = t.substring(m.range.last + 1)
             // "…para las 6 de sacar la ropa", "…de llamar a mamá", "…que mañana tengo médico"
             t = t.replace(Regex("^(?:para|de|que)\\s+", RegexOption.IGNORE_CASE), "")
+            // "las 6 de…" → "a las 6 de…" (así la hora se entiende)
+            t = t.replace(Regex("^(las?\\s+\\d)", RegexOption.IGNORE_CASE), "a $1")
             if (l.contains("despert")) t = "despertarme $t"
             return "Recordame " + t
         }

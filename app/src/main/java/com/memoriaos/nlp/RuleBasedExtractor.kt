@@ -68,8 +68,11 @@ class RuleBasedExtractor(private val dates: SpanishDateParser = SpanishDateParse
                         remind -> if (line.isOwner) Owed.TO_ME else Owed.BY_ME
                         else -> if (line.isOwner) Owed.BY_ME else Owed.TO_ME
                     }
-                    val isNote = Regex("""^(recordame|recordarme|anota que|agenda que|agendame|haceme acordar)\b""").containsMatchIn(n)
-                    val base = if (isNote && date != null) Phrasing.removePhrase(sentence, date.text) else sentence
+                    val isNote = Regex("""^(recordame|recuerdame|recordarme|acordame|anota que|agenda que|agendame|haceme acordar)\b""").containsMatchIn(n)
+                    val base = if (isNote && date != null) Phrasing.removePhrase(sentence, date.text)
+                        // Lo que quede de "cuándo" no es parte de la tarea ("comprar pan mañana" → "comprar pan").
+                        .replace(Regex("""(?i)\s*\b(pasado mañana|mañana|hoy|esta tarde|esta noche|a la tarde|a la noche|a la mañana|por la tarde|por la noche|por la mañana)\b"""), "")
+                        .replace(Regex("\\s+"), " ").trim() else sentence
                     commitments += ExtractedCommitment(
                         description = clip(if (owed == Owed.BY_ME) Phrasing.myPromise(base) else Phrasing.theirPromise(base)),
                         owed = owed,

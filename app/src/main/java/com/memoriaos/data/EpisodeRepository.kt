@@ -211,7 +211,9 @@ class EpisodeRepository(
     }
 
     /** Nota rápida dictada: entra como episodio QUICK_NOTE ya transcripto. */
-    suspend fun createQuickNote(text: String): Long {
+    suspend fun createQuickNote(raw: String): Long {
+        // Cualquier forma de pedir un recordatorio queda como "Recordame …" (la que entienden fecha y tarea).
+        val text = if (com.memoriaos.nlp.VoiceCommands.isReminder(raw)) com.memoriaos.nlp.VoiceCommands.canonicalReminder(raw.trim()) else raw
         val now = System.currentTimeMillis()
         val id = db.episodes().insert(EpisodeEntity(sourceType = SourceType.QUICK_NOTE.name, startedAt = now, endedAt = now,
             ownerPresent = true, processingStatus = ProcessingStatus.RECORDED.name, transcriptText = "[Yo] $text"))
