@@ -15,7 +15,8 @@ object Phrasing {
     private val leadIns = listOf(
         listOf("tengo", "que"), listOf("tenes", "que"), listOf("voy", "a"), listOf("vas", "a"), listOf("me", "comprometo", "a"),
         listOf("me", "encargo", "de"), listOf("quedo", "en"), listOf("no", "te", "olvides", "de"), listOf("no", "te", "olvides"),
-        listOf("acordate", "de"), listOf("acordate"), listOf("hay", "que"), listOf("recordame"), listOf("anota", "que"),
+        listOf("acordate", "de"), listOf("acordate"), listOf("hay", "que"),
+        listOf("recordame", "de"), listOf("recordame", "que"), listOf("recordame", "para"), listOf("recordame"), listOf("anota", "que"),
         listOf("agenda", "que"), listOf("haceme", "acordar", "de"), listOf("haceme", "acordar"),
     )
 

@@ -570,6 +570,19 @@ class FullSystemTest {
         qa("INFO recordatorio5=${ritem?.description} due=${ritem?.dueAt?.let { (it - System.currentTimeMillis()) / 1000 }}s dijo=$rsaid")
         check("recordatorio_en_5_minutos", ritem?.dueAt != null && (ritem.dueAt!! - System.currentTimeMillis()) in 240_000L..330_000L, ritem?.dueAt)
         check("confirma_en_5_minutos", rsaid.contains("en 5 minutos") || rsaid.contains("en 4 minutos"), rsaid)
+        // Las mil formas de pedir un recordatorio: todas quedan con fecha y una tarea limpia.
+        val variantes = mapOf(
+            "Haceme acordar de llamar a mamá en 5 minutos" to "llamar", "Poneme un recordatorio para las 6 de sacar la ropa" to "sacar la ropa",
+            "No me dejes olvidar comprar pan mañana a las 8" to "comprar pan", "Que no me olvide de regar las plantas a las 7" to "regar",
+            "Agendá el dentista el lunes a las 10" to "dentista", "Tengo que acordarme de llamar a Juan a las 5" to "llamar a juan")
+        for ((frase, tarea) in variantes) {
+            val cmd = com.memoriaos.nlp.VoiceCommands.parse(frase) as? com.memoriaos.nlp.VoiceCommands.Command.Reminder
+            val vid = g.episodes.createQuickNote(cmd?.text ?: frase)
+            TestListenableWorkerBuilder<com.memoriaos.work.ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to vid)).build().doWork()
+            val it2 = g.db.actionItems().forEpisode(vid).firstOrNull()
+            qa("INFO variante «$frase» → «${it2?.description}» due=${it2?.dueAt != null}")
+            check("variante_${tarea.replace(' ', '_')}", it2?.dueAt != null && it2.description.contains(tarea, true), "${it2?.description} ${it2?.dueAt}")
+        }
         // Sin Cloudflare cargado el cerebro de IA no se activa: siguen las reglas (no hay mensaje de "sin internet").
         check("ia_apagada_sin_cloudflare", !com.memoriaos.query.AiBrain.configured(ctx))
         // "¿Qué dije hace 5 minutos?"

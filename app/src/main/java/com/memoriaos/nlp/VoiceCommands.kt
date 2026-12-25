@@ -2,7 +2,7 @@ package com.memoriaos.nlp
 
 /** Órdenes dichas con la voz del dueño que se ejecutan en el momento (sin esperar al procesamiento nocturno). */
 object VoiceCommands {
-    private val trigger = Regex("""\b(recordame|recuerdame|recordarme|recorda que|acordame|haceme acordar|anota que|anotame|agenda que|agendame|avisame(?= (?:en|dentro de|a las|manana|pasado|el|esta|hoy)\b)|despertame)\b""")
+    private val trigger = Regex("""\b(recordame|recuerdame|recordarme|recorda que|acordame|acuerdame|haceme acordar|haceme recordar|hace que me acuerde|hazme recordar|anota que|anotame|agenda que|agendame|agenda|anota un recordatorio|(?:poneme|pone|ponme|ponele|crea|creame|agrega|agregame|programa|programame|configura) (?:un |una )?(?:recordatorio|alarma|aviso)|no me dejes olvidar|que no me olvide|no quiero olvidarme|necesito acordarme|tengo que acordarme|avisame(?= (?:en|dentro de|a las|manana|pasado|el|esta|hoy)\b)|despertame)\b""")
     private const val WAKE = "(?:[ck]u+n+[ií]|[ck]uny|coon(?:ey|i)|memor[ií][aá](?:x|cs|ks|n)|memorías|memoria\\s+x)"
     private val wake = Regex("""^(?:[\s¿¡]*(?:(?:che|oye|ey|dale)\s*,?\s+)?$WAKE\b[,.:]?\s*)""", RegexOption.IGNORE_CASE)
 
@@ -84,7 +84,7 @@ object VoiceCommands {
         val body = wakeEnd.replace(wakeAny.replace(wakeStart.replace(text, ""), ""), "").trim().trimStart(',', ' ')
         val n = TextNorm.normalize(body)
         // "Recordame mandarle un WhatsApp…" es un recordatorio, no un envío.
-        if (trigger.find(n)?.range?.first == 0) return Command.Reminder(clean(raw))
+        if (trigger.find(n)?.range?.first == 0) return Command.Reminder(canonicalReminder(clean(raw)))
         message1.find(body)?.let { m -> msg(m.groupValues[1], m.groupValues[2], m.groupValues[3])?.let { return it } }
         message2.find(body)?.let { m -> msg(m.groupValues[2], m.groupValues[1], m.groupValues[3])?.let { return it } }
         if (parkedRe.containsMatchIn(body)) return Command.Parked
@@ -97,7 +97,7 @@ object VoiceCommands {
         if (stopShort.matches(n)) return Command.StopPerson(null, forget = false)   // "listo de memoria" (mal transcripto)
         for (r in startNatural) r.find(body)?.let { m -> cleanName(m.groupValues[1])?.let { return Command.StartPerson(it) } }
         if (hasWake) startWithWake.find(body)?.let { m -> cleanName(m.groupValues[1])?.let { return Command.StartPerson(it) } }
-        if (isReminder(body)) return Command.Reminder(clean(raw))
+        if (isReminder(body)) return Command.Reminder(canonicalReminder(clean(raw)))
         // Cualquier otra cosa dicha empezando con "Cuni, …" es una pregunta.
         wakeStart.find(text)?.let { m ->
             val q = text.substring(m.range.last + 1).trim().trim('¿', '?', ' ')
@@ -133,5 +133,30 @@ object VoiceCommands {
     }
 
     /** Texto limpio para la nota: sin "Cuni," al principio. */
+    /**
+     * Las mil formas de pedir un recordatorio ("haceme recordar…", "poneme una alarma para…", "que no me olvide de…")
+     * quedan como "Recordame …", la forma que entienden la fecha y la tarea.
+     */
+    fun canonicalReminder(text: String): String {
+        val leads = listOf(
+            """(?:por favor,?\s+)?(?:hac[eé]me|hace|hazme)\s+(?:acordar|recordar)""",
+            """(?:hac[eé]|hace)\s+que\s+me\s+acuerde""",
+            """(?:pon[eé]me|pone|ponme|ponele|cre[aá]me|crea|cre[aá]|agreg[aá]me|agrega|agreg[aá]|program[aá]me|programa|program[aá]|configur[aá]|anot[aá])\s+(?:un|una)\s+(?:recordatorio|alarma|aviso)""",
+            """no\s+me\s+dejes\s+olvidar""", """que\s+no\s+me\s+olvide""", """no\s+quiero\s+olvidarme""",
+            """(?:necesito|tengo\s+que)\s+acordarme""", """ac[uo]erdame""", """recu[eé]rdame""", """agend[aá]me""", """agend[aá]""",
+            """av[ií]same""", """despert[aá]me""",
+        )
+        var t = text.trim()
+        for (l in leads) {
+            val m = Regex("^(?:$l)(?=[\\s,:.]|$)[,:]?\\s*", RegexOption.IGNORE_CASE).find(t) ?: continue
+            t = t.substring(m.range.last + 1)
+            // "…para las 6 de sacar la ropa", "…de llamar a mamá", "…que mañana tengo médico"
+            t = t.replace(Regex("^(?:para|de|que)\\s+", RegexOption.IGNORE_CASE), "")
+            if (l.contains("despert")) t = "despertarme $t"
+            return "Recordame " + t
+        }
+        return text
+    }
+
     fun clean(text: String): String = wake.replace(text.trim(), "").trim().replaceFirstChar { it.uppercase() }
 }
