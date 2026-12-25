@@ -191,6 +191,11 @@ class VoiceCommandDetector(
             val s = ensureLoaded() ?: return
             val prompt = if (usingBase) PROMPT else null
             text = runCatching { runBlocking { s.transcribeBatch(listOf(pcm), prompt).firstOrNull().orEmpty() } }.getOrDefault("")
+            // Si con el silencio agregado no entendió nada, segundo intento con el audio tal cual.
+            if ((text.isBlank() || VoiceCommands.looksLikePromptEcho(text)) && pcm.size != samples.size) {
+                trace?.invoke("vacío con relleno: reintento sin relleno")
+                text = runCatching { runBlocking { s.transcribeBatch(listOf(normalizeGain(samples)), prompt).firstOrNull().orEmpty() } }.getOrDefault("")
+            }
         }
         // Cuándo EMPEZASTE a decir la frase (no cuándo terminó de transcribirse): en un teléfono lento no se pierde.
         val startWall = endedAt - samples.size / 16L - MAX_GAP_MS
@@ -210,7 +215,7 @@ class VoiceCommandDetector(
         val audioMs = samples.size / 16L
         fun log(t: String, outcome: String) = CommandLog.add(CommandLog.Entry(0, System.currentTimeMillis(), audioMs, sim, trusted, t,
             outcome + (if (precise) " · reconocido con Cloudflare" else " · $engine"), sttMs, endedAtWall = endedAt))
-        if (text.isBlank() || VoiceCommands.looksLikePromptEcho(text)) { if (trusted) log("(no se entendió)", "Nada"); return }
+        if (text.isBlank() || VoiceCommands.looksLikePromptEcho(text)) { trace?.invoke("no entendí nada"); if (trusted) log("(no se entendió)", "Nada"); return }
         val requireWake = g.settings.requireWakeWord || !trusted
         var cmd = VoiceCommands.parse(text, requireWake)
         // "Cuni" sola: "Te escucho" y lo próximo que digas (8 s) va como pedido, sin repetir la palabra.
