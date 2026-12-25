@@ -267,8 +267,11 @@ class VoiceCommandDetector(
         /** Frases de menos de 1,5 s: 0,5 s de silencio antes y 1 s después (el reconocedor no entiende audios tan cortos). */
         fun padShort(x: FloatArray): FloatArray {
             if (x.size >= 24_000) return x
-            val out = FloatArray(8_000 + x.size + 16_000)
-            System.arraycopy(x, 0, out, 8_000, x.size)
+            // Una palabra sola (< 0,8 s): medio segundo antes ayuda ("¡Cuni!"); en una frase, poco silencio antes
+            // (más silencio le hace perder la primera sílaba: "Uni").
+            val lead = if (x.size < 12_800) 8_000 else 1_600
+            val out = FloatArray(lead + x.size + 16_000)
+            System.arraycopy(x, 0, out, lead, x.size)
             return out
         }
 

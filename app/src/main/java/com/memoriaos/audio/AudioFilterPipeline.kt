@@ -241,7 +241,9 @@ class AudioFilterPipeline(
         // en frases cortas la comparación de voz es poco confiable.
         val continuation = !isOwner && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.20f
         trace?.invoke("frase ${seg.durationMs}ms sim=$sim owner=$isOwner cont=$continuation")
-        val wakeOnly = !isOwner && !continuation && wakeOnlyCandidates && seg.durationMs in 700..8_000 && sim >= anchor.threshold - 0.22f
+        // Un pedacito corto ("Cuni,") puede no parecerse a tu voz (es una sola palabra): igual se mira, porque sólo vale con la palabra clave.
+        val wakeOnly = !isOwner && !continuation && wakeOnlyCandidates &&
+            (seg.durationMs in 280..1_300 || (seg.durationMs in 700..8_000 && sim >= anchor.threshold - 0.22f))
         seg.trusted = isOwner || continuation
         if (((isOwner || continuation) && seg.durationMs in 500..10_000) || wakeOnly) { markOffered(); onOwnerSegment(seg) }
         else if (!isOwner && seg.durationMs in 300..2_500 && sim >= anchor.threshold - 0.25f) onPrefixCandidate?.invoke(seg)
