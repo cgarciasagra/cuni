@@ -193,6 +193,7 @@ class MemoryForegroundService : LifecycleService() {
         ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(machine.state), fgsType)
         _ui.value = _ui.value.copy(running = true, error = null)
         graph.settings.captureWanted = true
+        runCatching { com.memoriaos.work.KeepAliveWorker.schedule(this) }
         true
     } catch (e: Exception) {
         // ForegroundServiceStartNotAllowedException / SecurityException (arranque desde background en Android 14+)

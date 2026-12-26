@@ -243,6 +243,34 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
 }
 
 /** Tras reiniciar: reprograma alarmas y, si estaba escuchando, ofrece reanudar (Android no deja abrir el micrófono solo). */
+/**
+ * Vigía: cada 15 min mira si Cuni debería estar escuchando y no lo está (Android la cerró para ahorrar batería).
+ * Android no deja abrir el micrófono desde segundo plano, así que avisa una sola vez con "Tocá para seguir".
+ */
+class KeepAliveWorker(ctx: Context, params: androidx.work.WorkerParameters) : androidx.work.CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        val s = ctx.graph.settings
+        if (!s.captureWanted || com.memoriaos.service.MemoryForegroundService.ui.value.running) { warned = false; return Result.success() }
+        runCatching { com.memoriaos.service.MemoryForegroundService.start(ctx) }
+        kotlinx.coroutines.delay(4_000)
+        if (!com.memoriaos.service.MemoryForegroundService.ui.value.running && !warned) {
+            warned = true
+            // Al tocar se abre la app, y al abrirse Cuni vuelve a escuchar sola (MainActivity.onResume).
+            Notifier.post(ctx, Notifier.CH_BRIEF, 2010, "Cuni se detuvo",
+                "El teléfono la cerró para ahorrar batería. Tocá para que siga escuchando.", tab = "inicio")
+        }
+        return Result.success()
+    }
+    companion object {
+        @Volatile private var warned = false
+        fun schedule(ctx: Context) {
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("cuni_keepalive", ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<KeepAliveWorker>(15, TimeUnit.MINUTES).build())
+        }
+    }
+}
+
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
@@ -250,6 +278,7 @@ class BootReceiver : BroadcastReceiver() {
         Thread {
             runBlocking { ReminderScheduler.rescheduleAll(ctx) }
             MorningBriefing.schedule(ctx)
+            KeepAliveWorker.schedule(ctx)
             if (ctx.graph.settings.captureWanted) {
                 Notifier.post(ctx, Notifier.CH_BRIEF, 2010, "Cuni está en pausa",
                     "El teléfono se reinició. Tocá para volver a escuchar.", tab = "inicio")

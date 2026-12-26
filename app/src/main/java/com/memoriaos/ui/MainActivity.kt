@@ -197,6 +197,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() { player?.release(); player = null; super.onStop() }
 
+    /** Si Cuni estaba escuchando y Android la cerró (de noche, por batería), al abrir la app vuelve sola. */
+    override fun onResume() {
+        super.onResume()
+        val g = graph
+        if (g.settings.captureWanted && !MemoryForegroundService.ui.value.running &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            runCatching { MemoryForegroundService.start(this) }
+    }
+
     private fun handleIntent(i: Intent?) {
         i ?: return
         i.getStringExtra(EXTRA_TAB)?.let {
