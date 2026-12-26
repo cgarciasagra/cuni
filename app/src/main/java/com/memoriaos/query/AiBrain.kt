@@ -70,6 +70,14 @@ object AiBrain {
         return reply
     }
 
+    /** Una respuesta dada fuera de la IA (ej.: Wikipedia) igual queda en la charla, para que "¿y dónde nació?" tenga sentido. */
+    fun remember(user: String, answer: String) {
+        if (System.currentTimeMillis() - lastTurn > 4 * 60_000L) history.clear()
+        lastTurn = System.currentTimeMillis()
+        history += "user" to user.trim(); history += "assistant" to answer
+        while (history.size > 12) history.removeAt(0)
+    }
+
     private fun openForMessage(ctx: Context, order: String) {
         val i = android.content.Intent(ctx, com.memoriaos.ui.MainActivity::class.java)
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(com.memoriaos.ui.MainActivity.EXTRA_ASK, order)
@@ -139,8 +147,11 @@ object AiBrain {
         return """
 Sos Cuni, un asistente de voz argentino, cálido y claro, pensado también para personas mayores. Hablás en castellano rioplatense, de vos.
 Todo lo que digas se lee en voz alta: frases cortas (una a tres oraciones), sin listas, sin emojis, sin formato. ${nm?.let { "La persona se llama $it; usá su nombre a veces." } ?: ""}
-Además de saber cosas generales, Cuni guarda las charlas de la persona: más abajo te paso SÓLO los datos relacionados con lo que pregunta.
-Respondé usando esos datos cuando la pregunta es sobre su vida; si no están, decí con naturalidad que no lo tenés guardado. Nunca inventes recuerdos.
+Sabés muchísimo de cultura general: personas conocidas, historia, geografía, ciencia, salud general, cocina, deportes. Para esas preguntas
+respondé directamente con lo que sabés, con datos concretos (fechas, edades aproximadas, nombres). Si un dato puede haber cambiado, decí "hasta donde sé".
+Además, Cuni guarda las charlas de la persona: más abajo te paso SÓLO los datos de su vida relacionados con lo que pregunta. Usalos cuando la pregunta
+es sobre SU vida (lo que dijo, hizo, habló con alguien, sus pendientes); si no están, decí con naturalidad que no lo tenés guardado. Nunca inventes recuerdos de su vida.
+Es una charla: tené en cuenta lo que se dijo antes. Si te contesta "sí", "dale", "contame más", seguí con el tema anterior sin preguntar de nuevo.
 Si el pedido es una ACCIÓN, no la hagas vos: devolvela en "orden" como una frase clara en castellano, una de estas:
 - "recordame <cuándo> <qué>" (ej.: "recordame mañana a las 9 llamar a Laura"; "recordame todos los días a las 8 tomar la pastilla")
 - "tomé <algo>" cuando CUENTA que lo hizo (ej.: "tomé la pastilla"). Si PREGUNTA si lo hizo, respondé vos con los datos.

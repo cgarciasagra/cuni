@@ -586,6 +586,16 @@ class FullSystemTest {
         }
         // Sin Cloudflare cargado el cerebro de IA no se activa: siguen las reglas (no hay mensaje de "sin internet").
         check("ia_apagada_sin_cloudflare", !com.memoriaos.query.AiBrain.configured(ctx))
+        // Charla seguida: después de una respuesta, la siguiente pregunta va sin repetir «Cuni».
+        com.memoriaos.query.VoiceAssistant.ask(ctx, "¿Qué hora es?")
+        var waited = 0; while (g.tts.isSpeaking && waited < 15_000) { Thread.sleep(200); waited += 200 }
+        val seguida = com.memoriaos.query.VoiceAssistant.onUtterance(ctx, "¿Y qué día es hoy?")
+        Thread.sleep(1_500)
+        qa("INFO charla_seguida handled=$seguida reply=${com.memoriaos.query.VoiceAssistant.lastReply}")
+        check("charla_seguida_sin_cuni", seguida && com.memoriaos.query.VoiceAssistant.lastReply.orEmpty().contains("Hoy es"), com.memoriaos.query.VoiceAssistant.lastReply)
+        waited = 0; while (g.tts.isSpeaking && waited < 15_000) { Thread.sleep(200); waited += 200 }
+        Thread.sleep(13_000)
+        check("charla_termina_sola", !com.memoriaos.query.VoiceAssistant.inConversation(ctx))
         // "¿Qué dije hace 5 minutos?"
         com.memoriaos.query.VoiceAssistant.noteOwner("Mañana tengo que llevar el auto al taller", System.currentTimeMillis() - 5 * 60_000L)
         val hace = A.answer(ctx, "¿Qué dije hace 5 minutos?").spokenText

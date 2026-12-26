@@ -86,7 +86,12 @@ class TtsController(context: Context, private val settings: AppSettings) : TextT
         return true
     }
 
+    /** Cuándo terminó de hablar por última vez (reloj de pared): para seguir la charla sin repetir «Cuni». */
+    @Volatile var lastFinishedWall = 0L
+        private set
+
     private fun finished() {
+        lastFinishedWall = System.currentTimeMillis()
         cooldownUntil = SystemClock.elapsedRealtime() + nextCooldown
         nextCooldown = COOLDOWN_MS
         speaking.set(false)

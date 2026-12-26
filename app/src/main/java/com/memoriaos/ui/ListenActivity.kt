@@ -18,6 +18,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,27 +68,35 @@ class ListenActivity : ComponentActivity() {
         setContent {
             MemorianTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background.copy(alpha = 0.97f)) {
-                    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        val pulse by rememberInfiniteTransition(label = "p").animateFloat(1f, 1.15f,
-                            infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "s")
-                        Box(Modifier.size(150.dp).scale(pulse + level.value * 0.15f).background(MaterialTheme.colorScheme.primary, CircleShape),
-                            contentAlignment = Alignment.Center) {
-                            Icon(androidx.compose.ui.res.painterResource(com.memoriaos.R.drawable.ic_mic), null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                        }
-                        Spacer(Modifier.height(28.dp))
-                        Text(status.value, fontSize = 30.sp, textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineMedium)
-                        Spacer(Modifier.height(16.dp))
-                        Text(heard.value.ifBlank { "Decime lo que necesites.\nPor ejemplo: «¿Tomé la pastilla?»" }, fontSize = 22.sp,
-                            textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
-                        answer.value?.let { a ->
-                            Spacer(Modifier.height(24.dp))
-                            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)) {
-                                Text(a, fontSize = 24.sp, lineHeight = 32.sp, modifier = Modifier.padding(24.dp), textAlign = TextAlign.Center)
+                    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        // Arriba, lo que se desliza (respuestas largas); abajo, los botones SIEMPRE a la vista.
+                        val scroll = androidx.compose.foundation.rememberScrollState()
+                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = if (answer.value == null) Arrangement.Center else Arrangement.Top) {
+                            val pulse by rememberInfiniteTransition(label = "p").animateFloat(1f, 1.15f,
+                                infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "s")
+                            val big = answer.value == null
+                            Spacer(Modifier.height(if (big) 0.dp else 8.dp))
+                            Box(Modifier.size(if (big) 150.dp else 72.dp).scale(if (recording != null) pulse + level.value * 0.15f else 1f)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                                Icon(androidx.compose.ui.res.painterResource(com.memoriaos.R.drawable.ic_mic), null, Modifier.size(if (big) 72.dp else 36.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Text(status.value, fontSize = if (big) 30.sp else 22.sp, textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineMedium)
+                            Spacer(Modifier.height(10.dp))
+                            Text(heard.value.ifBlank { "Decime lo que necesites.\nPor ejemplo: «¿Tomé la pastilla?»" }, fontSize = 20.sp,
+                                textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth())
+                            answer.value?.let { a ->
+                                Spacer(Modifier.height(16.dp))
+                                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)) {
+                                    Text(a, fontSize = 23.sp, lineHeight = 31.sp, modifier = Modifier.padding(22.dp), textAlign = TextAlign.Start)
+                                }
+                                Spacer(Modifier.height(12.dp))
                             }
                         }
-                        Spacer(Modifier.height(36.dp))
+                        Spacer(Modifier.height(12.dp))
                         if (answer.value != null) {
-                            androidx.compose.material3.Button(onClick = { answer.value = null; heard.value = ""; retried = false; status.value = "Te escucho…"; start() },
+                            androidx.compose.material3.Button(onClick = { askAgain() },
                                 modifier = Modifier.fillMaxWidth().height(64.dp)) { Text("Preguntar otra cosa", fontSize = 20.sp) }
                             TextButton(onClick = { finishQuietly() }) { Text("Listo", fontSize = 20.sp) }
                         } else TextButton(onClick = { finishQuietly() }) { Text("Cancelar", fontSize = 20.sp) }
@@ -104,6 +113,8 @@ class ListenActivity : ComponentActivity() {
     }
 
     @Volatile private var recording: Thread? = null
+
+    private fun askAgain() { graph.tts.stop(); answer.value = null; heard.value = ""; retried = false; status.value = "Te escucho…"; start() }
 
     /**
      * Graba tu voz con el micrófono de Cuni (sin depender del reconocedor del sistema, que en algunos teléfonos falla
@@ -210,6 +221,8 @@ class ListenActivity : ComponentActivity() {
             status.value = "Cuni"
             answer.value = r.text
             if (r.speak && !graph.tts.speakAndWait(r.text)) status.value = "No pude hablar: revisá el volumen del teléfono"
+            // Si Cuni te hizo una pregunta, te escucha de nuevo sola (como el asistente de Google): no hace falta tocar nada.
+            else if (r.text.trimEnd().endsWith("?") && !isFinishing) { kotlinx.coroutines.delay(400); heard.value = ""; retried = false; status.value = "Te escucho…"; start() }
         }
     }
 

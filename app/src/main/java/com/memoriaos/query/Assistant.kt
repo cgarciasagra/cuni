@@ -23,6 +23,11 @@ object Assistant {
         // El cerebro de IA (como el asistente de Google). Sin internet: se avisa, no se responde a medias.
         if (allowAi && AiBrain.configured(ctx)) {
             if (!SttFactory.online(ctx)) return QueryResult.Text(AiBrain.OFFLINE)
+            // Datos que cambian o que hay que dar exactos (edad, nacimiento, quién es): primero Wikipedia, que está al día.
+            if (g.settings.webAnswers) WebKnowledge.parse(text)?.let { web ->
+                val w = runCatching { WebKnowledge.answer(web) }.getOrNull()
+                if (w != null && !w.startsWith("Entendí") && !w.startsWith("No ")) { AiBrain.remember(text, w); return QueryResult.Text(w) }
+            }
             AiBrain.handle(ctx, text)?.let { return QueryResult.Text(it) }
             // Si la IA no respondió (cupo del día agotado, error), siguen las reglas del teléfono.
         }
@@ -202,7 +207,7 @@ object VoiceAssistant {
             com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { reply(ctx, it) }; return true
         }
         // La IA te hizo una pregunta: tu respuesta sigue la charla sin repetir «Cuni».
-        if (System.currentTimeMillis() < AiBrain.followUntil && AiBrain.configured(ctx)) { ask(ctx, text); return true }
+        if ((System.currentTimeMillis() < AiBrain.followUntil || inConversation(ctx)) && text.trim().length >= 2) { ask(ctx, text); return true }
         if (com.memoriaos.work.Companion.active) {
             com.memoriaos.work.Companion.reply(ctx, text)?.let { reply(ctx, it); return true }
         }
@@ -231,8 +236,19 @@ object VoiceAssistant {
         }
     }
 
+    /** Charla seguida (como el asistente de Google): después de cada respuesta, 12 s para seguir sin decir «Cuni». */
+    @Volatile private var answeredAt = 0L
+    fun inConversation(ctx: Context): Boolean {
+        if (answeredAt == 0L) return false
+        val g = ctx.graph
+        if (g.tts.isSpeaking) return false
+        val end = maxOf(g.tts.lastFinishedWall, answeredAt)
+        return System.currentTimeMillis() - end < 12_000
+    }
+
     private fun reply(ctx: Context, text: String) {
         lastReply = text
+        answeredAt = System.currentTimeMillis()
         com.memoriaos.service.CommandLog.answered(text)
         val g = ctx.graph
         // Se contesta en voz alta; la notificación queda sólo si no se pudo hablar (o si es larga para leerla con calma).
