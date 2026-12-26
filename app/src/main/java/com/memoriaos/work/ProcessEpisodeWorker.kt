@@ -60,7 +60,7 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
         if (ep.processingStatus == ProcessingStatus.DONE.name) return Result.success()
         val pm = applicationContext.getSystemService(PowerManager::class.java)
         val cloudReady = SttFactory.cloudConfigured(g.settings, g.secrets) && SttFactory.online(applicationContext)
-        // Con Cloudflare el teléfono no hace el trabajo pesado: la temperatura no importa.
+        // Con Groq o Cloudflare el teléfono no hace el trabajo pesado: la temperatura no importa.
         // Un "recordame" o una nota es texto, no audio: se procesa siempre en el momento, aunque el teléfono esté caliente.
         if (ep.sourceType != SourceType.QUICK_NOTE.name && !cloudReady && pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) {
             g.settings.setProgress(id, 0.0, 0.0, "local", "El teléfono está caliente: reintento en unos minutos")
@@ -98,12 +98,12 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
                     while (i < todo.size) {
                         if (isStopped) return Result.retry()
                         if (SystemClock.elapsedRealtime() > deadline) { enqueueContinuation(applicationContext, id); return Result.success() }
-                        // Armar un bloque de frases consecutivas de hasta ~28 s.
+                        // Armar un bloque de frases consecutivas (~28 s; con Groq, hasta 90 s para cuidar el cupo de pedidos).
                         val batch = mutableListOf<Pair<SegmentMeta, FloatArray>>()
                         var samples = 0
                         while (i < todo.size) {
                             val pcm = Wav.read(todo[i].wav)
-                            if (batch.isNotEmpty() && samples + pcm.size > 28 * 16_000) break
+                            if (batch.isNotEmpty() && samples + pcm.size > stt.blockSamples) break
                             batch += todo[i] to pcm; samples += pcm.size; i++
                         }
                         val t0 = SystemClock.elapsedRealtime()
@@ -123,9 +123,8 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
                         val wall = (SystemClock.elapsedRealtime() - t0) / 1000.0
                         g.settings.recordSpeed(stt.lastEngine, samples / 16_000.0, wall)
                         android.util.Log.i("MemorianSTT", "bloque de ${batch.size} frases (${samples / 16} ms de audio) en ${(wall * 1000).toInt()} ms con ${stt.lastEngine}")
-                        batch.forEachIndexed { k, (seg, pcm) ->
+                        batch.forEachIndexed { k, (seg, _) ->
                             seg.transcriptFile.writeText(texts.getOrElse(k) { "" })
-                            if (stt.lastEngine == "cloudflare") g.settings.addCloudMinutes(pcm.size / 16_000.0 / 60.0)
                         }
                         doneSec += samples / 16_000.0
                         g.settings.setProgress(id, doneSec, totalSec, stt.name)

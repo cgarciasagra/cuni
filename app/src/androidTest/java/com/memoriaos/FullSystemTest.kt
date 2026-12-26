@@ -815,6 +815,63 @@ class FullSystemTest {
         assertTrue("Fallaron: $fails", fails.isEmpty())
     }
 
+    // ───────── 21c. Cadena de transcripción: Groq → Cloudflare → el teléfono (motores simulados) ─────────
+    @Test fun t21c_groq_en_cadena() = runBlocking {
+        val fails = mutableListOf<String>()
+        fun check(name: String, ok: Boolean, detail: Any? = "") { qa((if (ok) "PASS " else "FAIL ") + name + " " + detail); if (!ok) fails += name }
+        val f = com.memoriaos.stt.SttFactory
+        val st = g.settings
+        val engine0 = st.sttEngine; val account0 = st.cloudflareAccountId
+        fun sec(s: Int) = FloatArray(s * 16_000)
+        class Simple(val tag: String, val failAfter: Int) : com.memoriaos.stt.SpeechToText {
+            override val name = tag; var calls = 0
+            override suspend fun transcribe(pcm16k: FloatArray): String {
+                if (calls >= failAfter) throw com.memoriaos.stt.CloudflareStt.CloudSttException("sin cupo", quota = true)
+                return tag + calls++
+            }
+            override fun close() {}
+        }
+        try {
+            // Sin clave de Groq, todo sigue como antes.
+            g.secrets.put(f.GROQ_KEY, null); st.groqBlockedUntil = 0L; st.lastGroqError = null
+            st.sttEngine = "LOCAL"
+            check("groq_sin_clave_solo_telefono", f.cloudSteps(st, g.secrets).isEmpty() && !f.cloudConfigured(st, g.secrets))
+            st.sttEngine = "CLOUD"; st.cloudflareAccountId = "cuenta-de-prueba"; g.secrets.put(f.TOKEN_KEY, "clave-de-prueba")
+            check("groq_sin_clave_usa_cloudflare", f.cloudSteps(st, g.secrets).map { it.id } == listOf("cloudflare"))
+            g.secrets.put(f.GROQ_KEY, "clave-de-prueba")
+            check("groq_va_primero", f.cloudSteps(st, g.secrets).map { it.id } == listOf("groq", "cloudflare"))
+            st.sttEngine = "LOCAL"
+            check("groq_respeta_solo_telefono", f.cloudSteps(st, g.secrets).isEmpty())
+            st.sttEngine = "CLOUD"
+
+            // El pedido real (WAV + formulario) con respuestas simuladas: la primera anda, la segunda no tiene cupo.
+            var n = 0; var sent = ByteArray(0)
+            val json = """{"text":" Hola, Juan. ¿Cómo andás?","segments":[{"start":0.0,"end":80.6,"text":" Hola, Juan. ¿Cómo andás?","no_speech_prob":0.01,"avg_logprob":-0.2}],
+                "words":[{"word":"Hola","start":0.3,"end":0.7},{"word":"Juan","start":0.8,"end":1.2},{"word":"Cómo","start":41.0,"end":41.4},{"word":"andás","start":41.5,"end":42.0}]}"""
+            val groq = com.memoriaos.stt.GroqStt("clave-de-prueba", onQuota = st::setGroqRequests, http = { _, b ->
+                if (n++ == 0) { sent = b; com.memoriaos.stt.GroqStt.Reply(200, json, mapOf("x-ratelimit-remaining-requests" to "99", "x-ratelimit-limit-requests" to "100")) }
+                else com.memoriaos.stt.GroqStt.Reply(429, "", mapOf("retry-after" to "3600")) })
+            val cf = Simple("nube", 1); val tel = Simple("telefono", Int.MAX_VALUE)
+            val min0 = st.groqMinutesToday()
+            val h = f.hybrid(st, listOf(com.memoriaos.stt.CloudStep("groq", "Groq", groq), com.memoriaos.stt.CloudStep("cloudflare", "Cloudflare", cf))) { tel }
+            val texts = h.transcribeMany(List(4) { sec(40) })
+            check("groq_cadena_no_pierde_frases", texts == listOf("Hola, Juan.", "¿Cómo andás?", "nube0", "telefono0"), texts)
+            check("groq_termina_en_el_telefono", h.lastEngine == "local" && h.name == "el teléfono", h.lastEngine)
+            val raw = String(sent, Charsets.ISO_8859_1)
+            val wav = raw.indexOf("audio/wav\r\n\r\n") + 13
+            check("groq_pedido_bien_armado", raw.contains("name=\"model\"\r\n\r\nwhisper-large-v3\r\n") && raw.contains("name=\"language\"\r\n\r\nes\r\n") &&
+                raw.startsWith("RIFF", wav) && raw.trimEnd().endsWith("--"), "${sent.size} bytes")
+            check("groq_cuenta_minutos_y_pedidos", st.groqMinutesToday() - min0 in 1.3..1.4 && st.groqRequests() == (99 to 100), "${st.groqMinutesToday() - min0} ${st.groqRequests()}")
+            check("groq_sin_cupo_queda_en_pausa", st.groqBlockedUntil > System.currentTimeMillis() + 3_000_000 &&
+                f.cloudSteps(st, g.secrets).map { it.id } == listOf("cloudflare") && st.lastGroqError != null, st.lastGroqError)
+        } finally {
+            g.secrets.put(f.GROQ_KEY, null); g.secrets.put(f.TOKEN_KEY, null)
+            st.sttEngine = engine0; st.cloudflareAccountId = account0
+            st.groqBlockedUntil = 0L; st.lastGroqError = null; st.lastCloudError = null
+        }
+        assertTrue("Fallaron: $fails", fails.isEmpty())
+    }
+
     @Test fun t22_rendimiento() {
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         qa("INFO memoria_total_pss=${mi.totalPss / 1024} MB")

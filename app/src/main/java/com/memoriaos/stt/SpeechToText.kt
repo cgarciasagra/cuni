@@ -10,8 +10,10 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.annotation.RequiresApi
+import com.memoriaos.core.AppSettings
 import com.memoriaos.core.DeviceProfile
 import com.memoriaos.core.ModelStore
+import com.memoriaos.core.SecretStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -167,8 +169,16 @@ object SttFactory {
         return null
     }
 
-    fun cloudConfigured(settings: com.memoriaos.core.AppSettings, secrets: com.memoriaos.core.SecretStore) =
+    fun cloudflareReady(settings: AppSettings, secrets: SecretStore) =
         settings.sttEngine == "CLOUD" && settings.cloudflareAccountId.isNotBlank() && secrets.has(TOKEN_KEY)
+
+    /** Hay clave de Groq y no está en pausa por falta de cupo. */
+    fun groqReady(settings: AppSettings, secrets: SecretStore, now: Long = System.currentTimeMillis()) =
+        settings.sttEngine == "CLOUD" && secrets.has(GROQ_KEY) && now >= settings.groqBlockedUntil
+
+    /** ¿Hay algún servicio de internet para transcribir charlas? */
+    fun cloudConfigured(settings: AppSettings, secrets: SecretStore) =
+        groqReady(settings, secrets) || cloudflareReady(settings, secrets)
 
     fun online(ctx: Context): Boolean {
         val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
@@ -177,13 +187,33 @@ object SttFactory {
             caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
-    /** Cloudflare primero (si está configurado y hay internet) con el teléfono de respaldo. */
-    fun create(ctx: Context, profile: DeviceProfile, models: ModelStore,
-               settings: com.memoriaos.core.AppSettings, secrets: com.memoriaos.core.SecretStore): HybridStt? {
-        val cloud = if (cloudConfigured(settings, secrets) && online(ctx)) secrets.get(TOKEN_KEY)?.let { CloudflareStt(settings.cloudflareAccountId, it) } else null
-        if (cloud == null && profile.whisperModel(models) == null && Build.VERSION.SDK_INT < 33) return null
-        return HybridStt(cloud, { createLocal(ctx, profile, models) }, onCloudError = { settings.lastCloudError = it.message })
+    /** Los servicios de internet cargados, en orden: Groq y después Cloudflare. */
+    fun cloudSteps(settings: AppSettings, secrets: SecretStore): List<CloudStep> = buildList {
+        if (groqReady(settings, secrets)) secrets.get(GROQ_KEY)?.let {
+            add(CloudStep("groq", "Groq", GroqStt(it, onQuota = settings::setGroqRequests)))
+        }
+        if (cloudflareReady(settings, secrets)) secrets.get(TOKEN_KEY)?.let {
+            add(CloudStep("cloudflare", "Cloudflare", CloudflareStt(settings.cloudflareAccountId, it)))
+        }
+    }
+
+    /** La cadena completa, con los avisos y los minutos usados anotados en Ajustes. */
+    fun hybrid(settings: AppSettings, steps: List<CloudStep>, localFactory: () -> SpeechToText?) = HybridStt(steps, localFactory,
+        onCloudError = { engine, e ->
+            if (engine == "groq") settings.noteGroqError(e.message, e.quota, e.retryAfterSec) else settings.lastCloudError = e.message
+        },
+        onUsage = { engine, sec ->
+            if (engine == "groq") { settings.addGroqMinutes(sec / 60.0); settings.lastGroqError = null }
+            else settings.addCloudMinutes(sec / 60.0)
+        })
+
+    /** Groq y Cloudflare primero (si están configurados y hay internet), con el teléfono de respaldo. */
+    fun create(ctx: Context, profile: DeviceProfile, models: ModelStore, settings: AppSettings, secrets: SecretStore): HybridStt? {
+        val steps = if (cloudConfigured(settings, secrets) && online(ctx)) cloudSteps(settings, secrets) else emptyList()
+        if (steps.isEmpty() && profile.whisperModel(models) == null && Build.VERSION.SDK_INT < 33) return null
+        return hybrid(settings, steps) { createLocal(ctx, profile, models) }
     }
 
     const val TOKEN_KEY = "cloudflare_token"
+    const val GROQ_KEY = "groq_api_key"
 }

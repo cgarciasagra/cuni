@@ -19,7 +19,8 @@ import java.nio.ByteOrder
 class CloudflareStt(private val accountId: String, private val token: String, private val prompt: String? = null, private val readTimeoutMs: Int = 60_000) : SpeechToText {
     override val name = "cloudflare/whisper-large-v3-turbo"
 
-    class CloudSttException(message: String, val retryLocal: Boolean = true, val authError: Boolean = false) : Exception(message)
+    class CloudSttException(message: String, val retryLocal: Boolean = true, val authError: Boolean = false,
+                            val quota: Boolean = false, val retryAfterSec: Int? = null) : Exception(message)
 
     override suspend fun transcribe(pcm16k: FloatArray): String = withContext(Dispatchers.IO) {
         if (pcm16k.size < 8_000) return@withContext ""
@@ -38,7 +39,7 @@ class CloudflareStt(private val accountId: String, private val token: String, pr
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
             when {
                 code == 401 || code == 403 -> throw CloudSttException("Cloudflare rechazó la clave (revisá el token y el Account ID)", authError = true)
-                code == 429 -> throw CloudSttException("Se terminó el cupo gratuito de hoy en Cloudflare")
+                code == 429 -> throw CloudSttException("Se terminó el cupo gratuito de hoy en Cloudflare", quota = true)
                 code !in 200..299 -> throw CloudSttException("Cloudflare respondió $code")
             }
             val t = parseText(text) ?: throw CloudSttException("Respuesta inesperada de Cloudflare")
@@ -87,54 +88,93 @@ class CloudflareStt(private val accountId: String, private val token: String, pr
     }
 }
 
+/** Un motor de internet dentro de la cadena. [id]: "groq" o "cloudflare". */
+class CloudStep(val id: String, val label: String, val stt: SpeechToText)
+
 /**
- * Orquestador: Cloudflare primero (si está configurado y hay internet) y, ante cualquier falla, el modelo del teléfono.
+ * Orquestador en cadena: Groq → Cloudflare → el teléfono (los que estén cargados). Si uno falla, el siguiente sigue
+ * desde la frase donde quedó y no se insiste con el que falló por el resto de la sesión.
  * El modelo local se carga sólo si hace falta (ahorra RAM y tiempo cuando la nube funciona).
  */
 class HybridStt(
-    private val cloud: CloudflareStt?,
+    private val steps: List<CloudStep>,
     private val localFactory: () -> SpeechToText?,
-    private val onCloudError: (CloudflareStt.CloudSttException) -> Unit = {},
+    private val onCloudError: (engine: String, e: CloudflareStt.CloudSttException) -> Unit = { _, _ -> },
+    /** Segundos de audio descontados del cupo de cada servicio. */
+    private val onUsage: (engine: String, seconds: Double) -> Unit = { _, _ -> },
 ) : SpeechToText {
     private var local: SpeechToText? = null
-    private var cloudDisabled = false
-    var lastEngine: String = "local"; private set
+    private var at = 0
+    var lastEngine: String = steps.firstOrNull()?.id ?: "local"; private set
 
-    override val name: String get() = if (cloud != null && !cloudDisabled) "Cloudflare" else "el teléfono"
+    override val name: String get() = steps.getOrNull(at)?.label ?: "el teléfono"
+
+    /** Cuánto audio conviene juntar por bloque con el motor actual. */
+    val blockSamples: Int get() = (steps.getOrNull(at)?.stt as? BatchStt)?.maxBlockSamples ?: LOCAL_BLOCK
 
     override suspend fun transcribe(pcm16k: FloatArray): String {
-        if (cloud != null && !cloudDisabled) {
-            try {
-                return cloud.transcribe(pcm16k).also { lastEngine = "cloudflare" }
-            } catch (e: CloudflareStt.CloudSttException) {
-                onCloudError(e)
-                cloudDisabled = true   // no insistir segmento por segmento: el resto va al teléfono
-            }
-        }
-        val l = local ?: localFactory()?.also { local = it } ?: throw IllegalStateException("No hay motor de transcripción disponible")
+        while (at < steps.size) cloudFrom(listOf(pcm16k), ArrayList()).firstOrNull()?.let { return it }
         lastEngine = "local"
-        return l.transcribe(pcm16k)
+        return localEngine().transcribe(pcm16k)
     }
 
     /**
-     * Transcribe varias frases: con Cloudflare una por una (no hay costo fijo por llamada); en el teléfono,
-     * en un solo bloque (whisper.cpp tiene un costo fijo de ~30 s de ventana por llamada).
+     * Transcribe varias frases: con Groq en bloques grandes (el cupo cuenta pedidos), con Cloudflare una por una
+     * (no hay costo fijo por llamada) y en el teléfono en bloques de ~28 s (whisper.cpp procesa ventanas de 30 s).
      */
     suspend fun transcribeMany(items: List<FloatArray>): List<String> {
-        if (cloud != null && !cloudDisabled) {
-            val out = ArrayList<String>(items.size)
-            try {
-                for (it in items) out += cloud.transcribe(it)
-                lastEngine = "cloudflare"
-                return out
-            } catch (e: CloudflareStt.CloudSttException) {
-                onCloudError(e); cloudDisabled = true
-            }
-        }
-        val l = local ?: localFactory()?.also { local = it } ?: throw IllegalStateException("No hay motor de transcripción disponible")
+        val out = ArrayList<String>(items.size)
+        while (at < steps.size && out.size < items.size) cloudFrom(items, out)
+        if (out.size == items.size) return out
         lastEngine = "local"
-        return if (l is WhisperCppStt) l.transcribeBatch(items) else items.map { l.transcribe(it) }
+        val l = localEngine()
+        while (out.size < items.size) {
+            val group = nextGroup(items, out.size, LOCAL_BLOCK)
+            if (l is WhisperCppStt) out += l.transcribeBatch(group) else group.mapTo(out) { l.transcribe(it) }
+        }
+        return out
     }
 
+    /** Sigue con el motor actual desde la frase out.size. Si falla, guarda lo que ya hizo y pasa al siguiente. */
+    private suspend fun cloudFrom(items: List<FloatArray>, out: ArrayList<String>): List<String> {
+        val step = steps[at]
+        try {
+            while (out.size < items.size) {
+                val stt = step.stt
+                if (stt is BatchStt) {
+                    val group = nextGroup(items, out.size, stt.maxBlockSamples)
+                    val texts = stt.transcribeBatch(group)
+                    if (texts.size != group.size) throw CloudflareStt.CloudSttException("Respuesta incompleta de ${step.label}")
+                    out += texts
+                    onUsage(step.id, stt.billedSeconds(group))
+                } else {
+                    val x = items[out.size]
+                    out += stt.transcribe(x)
+                    onUsage(step.id, x.size / 16_000.0)
+                }
+                lastEngine = step.id
+            }
+        } catch (e: CloudflareStt.CloudSttException) {
+            onCloudError(step.id, e)
+            at++
+        }
+        return out
+    }
+
+    private fun localEngine() = local ?: localFactory()?.also { local = it }
+        ?: throw IllegalStateException("No hay motor de transcripción disponible")
+
     override fun close() { local?.close() }
+
+    companion object {
+        const val LOCAL_BLOCK = 28 * 16_000
+
+        /** Frases consecutivas desde [from] que entran en un bloque (siempre al menos una). */
+        fun nextGroup(items: List<FloatArray>, from: Int, maxSamples: Int): List<FloatArray> {
+            var end = from + 1
+            var samples = items[from].size
+            while (end < items.size && samples + items[end].size <= maxSamples) { samples += items[end].size; end++ }
+            return items.subList(from, end)
+        }
+    }
 }

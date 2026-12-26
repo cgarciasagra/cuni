@@ -79,6 +79,66 @@ private fun <T> ChoiceDialog(title: String, options: List<Pair<T, String>>, sele
         })
 }
 
+/** Ajustes → Transcripción → Groq: instrucciones, clave, prueba y cupo. */
+@Composable
+private fun MainActivity.GroqSettings() {
+    val s = graph.settings
+    val key = com.memoriaos.stt.SttFactory.GROQ_KEY
+    val scope = rememberCoroutineScope()
+    var typed by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf<String?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    val hasKey = remember(status) { graph.secrets.has(key) }
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("1. Groq (el principal)", style = MaterialTheme.typography.titleSmall)
+        Text("Cómo conseguir tu clave (2 minutos, sin tarjeta):\n" +
+            "1. Entrá a console.groq.com y creá tu cuenta gratis\n" +
+            "2. Tocá «API Keys» → «Create API Key»\n" +
+            "3. Copiala y pegala acá abajo (no la mandes por chat ni WhatsApp)\n\n" +
+            "Privacidad: Groq recibe el audio de tus charlas para pasarlo a texto. Groq informa que no lo guarda, salvo casos puntuales. " +
+            "Para pedirle que no lo guarde nunca, en su página entrá a Settings → Data Controls y activá «Zero Data Retention».",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(typed, { typed = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(if (hasKey) "Clave de Groq (ya guardada; pegá otra para cambiarla)" else "Clave de Groq") },
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.Button(enabled = !testing && (typed.isNotBlank() || hasKey), onClick = {
+                if (typed.isNotBlank()) graph.secrets.put(key, typed)
+                typed = ""; testing = true; status = "Probando…"
+                scope.launch {
+                    status = runCatching {
+                        // 1 s de silencio: si Groq responde bien, la clave es correcta.
+                        val stt = com.memoriaos.stt.GroqStt(graph.secrets.get(key).orEmpty(), onQuota = s::setGroqRequests)
+                        val test = FloatArray(16_000)
+                        stt.transcribe(test)
+                        s.addGroqMinutes(stt.billedSeconds(listOf(test)) / 60.0)
+                        s.lastGroqError = null; s.groqBlockedUntil = 0L
+                        "✓ Groq funciona. Desde ahora tus charlas se transcriben primero con Groq."
+                    }.getOrElse { e ->
+                        val c = e as? com.memoriaos.stt.CloudflareStt.CloudSttException
+                        s.noteGroqError(e.message, c?.quota == true, c?.retryAfterSec)
+                        "✗ ${e.message}"
+                    }
+                    testing = false
+                }
+            }) { Text("Guardar y probar") }
+            if (hasKey) androidx.compose.material3.OutlinedButton(enabled = !testing, onClick = {
+                graph.secrets.put(key, null); s.lastGroqError = null; s.groqBlockedUntil = 0L
+                status = "Clave de Groq borrada."
+            }) { Text("Quitar") }
+        }
+        status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        val paused = s.groqBlockedUntil > System.currentTimeMillis()
+        val until = java.text.SimpleDateFormat("HH:mm", java.util.Locale("es", "AR")).format(java.util.Date(s.groqBlockedUntil))
+        Text((if (!hasKey) "Groq: sin cargar" else if (paused) "Groq: sin cupo por ahora. Vuelvo a probar a las $until" else "Groq: lista") +
+            "\nHoy usaste ${"%.1f".format(s.groqMinutesToday())} minutos." +
+            (s.groqRequests()?.let { (left, limit) -> " Te quedan $left de $limit pedidos." } ?: "") +
+            "\nEl cupo gratis lo fija Groq y puede cambiar. Si se termina, Cuni sigue sola con Cloudflare o con el teléfono." +
+            (s.lastGroqError?.let { "\nÚltimo aviso: $it" } ?: ""),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 internal fun MainActivity.SettingsScreen() {
     val s = graph.settings
@@ -192,11 +252,13 @@ internal fun MainActivity.SettingsScreen() {
                     onClick = { engine = "LOCAL"; s.sttEngine = "LOCAL" },
                     trailing = { RadioButton(engine == "LOCAL", { engine = "LOCAL"; s.sttEngine = "LOCAL" }) })
                 Divider()
-                SettingRow("Con Cloudflare (tu cuenta gratuita)", "Rápido y mucho más preciso. ~214 min por día gratis. Sin internet usa el teléfono",
+                SettingRow("Por internet (gratis, con tus cuentas)", "Rápido y mucho más preciso. Usa Groq; si no puede, Cloudflare; y si no, el teléfono",
                     res = R.drawable.ic_wave,
                     onClick = { engine = "CLOUD"; s.sttEngine = "CLOUD" },
                     trailing = { RadioButton(engine == "CLOUD", { engine = "CLOUD"; s.sttEngine = "CLOUD" }) })
+                if (engine == "CLOUD") { Divider(); GroqSettings(); Divider() }
                 if (engine == "CLOUD") Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("2. Cloudflare (respaldo)", style = MaterialTheme.typography.titleSmall)
                     Text("Cómo conseguir tus datos (5 minutos, sin tarjeta):\n" +
                         "1. Creá una cuenta gratis en dash.cloudflare.com\n" +
                         "2. Copiá tu Account ID (aparece en la página de inicio de tu cuenta o en Workers AI)\n" +
@@ -217,7 +279,8 @@ internal fun MainActivity.SettingsScreen() {
                                 // 1 s de silencio: si Cloudflare responde bien, la clave y la cuenta son correctas.
                                 com.memoriaos.stt.CloudflareStt(cfAccount, token).transcribe(FloatArray(16_000))
                                 s.lastCloudError = null
-                                "✓ Conexión correcta. Desde ahora tus charlas se transcriben con Cloudflare."
+                                if (graph.secrets.has(com.memoriaos.stt.SttFactory.GROQ_KEY)) "✓ Conexión correcta. Cloudflare queda de respaldo de Groq."
+                                    else "✓ Conexión correcta. Desde ahora tus charlas se transcriben con Cloudflare."
                             }.getOrElse { "✗ ${it.message}" }
                             cfTesting = false
                         }

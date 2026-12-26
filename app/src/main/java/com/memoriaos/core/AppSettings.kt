@@ -100,7 +100,7 @@ class AppSettings(context: Context) {
         prefs.edit().putString("cmd_recent", out.toString()).apply()
     }
 
-    /** Motor de transcripción: "CLOUD" = Cloudflare (con respaldo en el teléfono) o "LOCAL" = sólo el teléfono. */
+    /** Motor de transcripción: "CLOUD" = internet (Groq → Cloudflare → el teléfono) o "LOCAL" = sólo el teléfono. */
     var sttEngine: String
         get() = prefs.getString("stt_engine", "LOCAL") ?: "LOCAL"
         set(v) = prefs.edit().putString("stt_engine", v).apply()
@@ -122,6 +122,37 @@ class AppSettings(context: Context) {
         val cur = cloudMinutesToday(today)
         prefs.edit().putString("cf_day", today).putFloat("cf_minutes", (cur + min).toFloat()).apply()
     }
+
+    // ───────── Groq (primer transcriptor de charlas) ─────────
+    var lastGroqError: String?
+        get() = prefs.getString("groq_last_error", null)
+        set(v) = prefs.edit().putString("groq_last_error", v).apply()
+
+    /** Sin cupo: hasta este momento no se le mandan charlas a Groq (sigue Cloudflare o el teléfono). */
+    var groqBlockedUntil: Long
+        get() = prefs.getLong("groq_blocked_until", 0L)
+        set(v) = prefs.edit().putLong("groq_blocked_until", v).apply()
+
+    fun noteGroqError(message: String?, quota: Boolean, retryAfterSec: Int?, now: Long = System.currentTimeMillis()) {
+        lastGroqError = message
+        if (quota) groqBlockedUntil = now + (retryAfterSec ?: 600).coerceIn(60, 86_400) * 1_000L
+    }
+
+    /** Minutos de audio que Groq descontó hoy (cobra al menos 10 s por pedido). */
+    fun groqMinutesToday(today: String = java.time.LocalDate.now().toString()): Double =
+        if (prefs.getString("groq_day", "") == today) prefs.getFloat("groq_minutes", 0f).toDouble() else 0.0
+
+    @Synchronized
+    fun addGroqMinutes(min: Double, today: String = java.time.LocalDate.now().toString()) {
+        val cur = groqMinutesToday(today)
+        prefs.edit().putString("groq_day", today).putFloat("groq_minutes", (cur + min).toFloat()).apply()
+    }
+
+    /** Pedidos que quedan y total por día, tal como los informa Groq en su última respuesta (null = sin datos de hoy). */
+    fun setGroqRequests(remaining: Int, limit: Int) = prefs.edit().putString("groq_req_day", java.time.LocalDate.now().toString())
+        .putInt("groq_req_left", remaining).putInt("groq_req_limit", limit).apply()
+    fun groqRequests(today: String = java.time.LocalDate.now().toString()): Pair<Int, Int>? =
+        if (prefs.getString("groq_req_day", "") == today) prefs.getInt("groq_req_left", 0) to prefs.getInt("groq_req_limit", 0) else null
 
     /**
      * Avance de la transcripción en curso, en SEGUNDOS DE AUDIO (no en frases: una frase puede durar 1 s o 10 s),
@@ -160,8 +191,12 @@ class AppSettings(context: Context) {
     fun etaSeconds(remainingAudioSec: Double, engine: String = if (sttEngine == "CLOUD") "cloudflare" else "local"): Int =
         (remainingAudioSec / speedOf(engine) + 2.0).toInt().coerceAtLeast(1)
 
-    private fun engineKey(e: String) = if (e.contains("cloud", ignoreCase = true)) "cloud" else "local"
-    private fun defaultSpeed(e: String) = if (engineKey(e) == "cloud") 6.0 else 0.8
+    private fun engineKey(e: String) = when {
+        e.contains("groq", ignoreCase = true) -> "groq"
+        e.contains("cloud", ignoreCase = true) -> "cloud"
+        else -> "local"
+    }
+    private fun defaultSpeed(e: String) = when (engineKey(e)) { "groq" -> 10.0; "cloud" -> 6.0; else -> 0.8 }
 
     /** Los "recordame…" con hora suenan como alarma (pantalla + sonido de alarma) en vez de notificación. */
     var alarmReminders: Boolean

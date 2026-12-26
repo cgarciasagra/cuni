@@ -6,7 +6,6 @@ import android.os.SystemClock
 import com.memoriaos.audio.Wav
 import com.memoriaos.core.DeviceTier
 import com.memoriaos.graph
-import com.memoriaos.stt.CloudflareStt
 import com.memoriaos.stt.HybridStt
 import com.memoriaos.stt.SttFactory
 import com.memoriaos.stt.WhisperCppStt
@@ -20,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Transcripción ADELANTADA: mientras la charla sigue, cada bloque de frases ya grabadas se transcribe en segundo
  * plano. Al terminar de hablar sólo queda el último tramo, así que "¿Qué dije?" responde casi enseguida.
  *
- * Para no gastar batería ni calentar el teléfono, sólo corre si: hay Cloudflare (el trabajo lo hace la nube),
+ * Para no gastar batería ni calentar el teléfono, sólo corre si: hay Groq o Cloudflare (el trabajo lo hace la nube),
  * o el teléfono está cargando, o es de gama alta. Siempre con 2 hilos (la captura y los comandos tienen prioridad)
  * y nunca con el equipo caliente. El worker final saltea lo que ya quedó transcripto.
  */
@@ -55,7 +54,9 @@ class Pretranscriber(private val ctx: Context, private val charging: () -> Boole
         // Charla cerrada: la termina el worker (no cargar dos motores a la vez).
         val open = runBlocking { g.db.episodes().byId(episodeId) }?.processingStatus == com.memoriaos.data.ProcessingStatus.RECORDING.name
         // Bloques cortos rinden poco (Whisper procesa mínimo ~10 s): esperar a juntar ~12 s.
-        if (!open || total < 12_000) return
+        // Con Groq se junta más: el cupo gratis cuenta pedidos, y un minuto de audio lo transcribe en segundos.
+        val minMs = if (SttFactory.groqReady(g.settings, g.secrets) && SttFactory.online(ctx)) 60_000 else 12_000
+        if (!open || total < minMs) return
         val s = stt ?: create()?.also { stt = it } ?: return
         idleClose?.cancel(false)
         var i = 0
@@ -64,15 +65,14 @@ class Pretranscriber(private val ctx: Context, private val charging: () -> Boole
             var samples = 0
             while (i < pending.size) {
                 val pcm = Wav.read(pending[i].wav)
-                if (batch.isNotEmpty() && samples + pcm.size > 28 * 16_000) break
+                if (batch.isNotEmpty() && samples + pcm.size > s.blockSamples) break
                 batch += pending[i] to pcm; samples += pcm.size; i++
             }
             val t0 = SystemClock.elapsedRealtime()
             val texts = runBlocking { s.transcribeMany(batch.map { it.second }) }
             g.settings.recordSpeed(s.lastEngine, samples / 16_000.0, (SystemClock.elapsedRealtime() - t0) / 1000.0)
-            batch.forEachIndexed { k, (seg, pcm) ->
+            batch.forEachIndexed { k, (seg, _) ->
                 if (!seg.transcriptFile.exists()) seg.transcriptFile.writeText(texts.getOrElse(k) { "" })
-                if (s.lastEngine == "cloudflare") g.settings.addCloudMinutes(pcm.size / 16_000.0 / 60.0)
             }
         }
         idleClose = exec.schedule({ stt?.close(); stt = null }, 90, TimeUnit.SECONDS)   // libera memoria si no hay más charla
@@ -80,9 +80,8 @@ class Pretranscriber(private val ctx: Context, private val charging: () -> Boole
 
     private fun create(): HybridStt? {
         val g = ctx.graph
-        val cloud = if (SttFactory.cloudConfigured(g.settings, g.secrets) && SttFactory.online(ctx))
-            g.secrets.get(SttFactory.TOKEN_KEY)?.let { CloudflareStt(g.settings.cloudflareAccountId, it) } else null
-        return HybridStt(cloud, { WhisperCppStt.load(g.models.whisperBase, threads = 2) }, onCloudError = { g.settings.lastCloudError = it.message })
+        val steps = if (SttFactory.online(ctx)) SttFactory.cloudSteps(g.settings, g.secrets) else emptyList()
+        return SttFactory.hybrid(g.settings, steps) { WhisperCppStt.load(g.models.whisperBase, threads = 2) }
     }
 
     override fun close() {

@@ -213,7 +213,7 @@ object AudioDecoder {
         }
     }
 
-    /** Transcribe en bloques de ≤28 s (con el motor elegido: teléfono o Cloudflare). */
+    /** Transcribe en bloques de ≤28 s (con el motor elegido: Groq, Cloudflare o el teléfono). */
     suspend fun transcribe(ctx: Context, pcm: FloatArray): String? {
         val g = ctx.graph
         val stt = SttFactory.create(ctx, g.profile, g.models, g.settings, g.secrets) ?: return null

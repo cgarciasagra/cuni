@@ -624,7 +624,7 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (graph.settings.sttEngine == "CLOUD") "Sólo charlas en las que participás · transcripción con tu Cloudflare"
+                    Text(if (graph.settings.sttEngine == "CLOUD") "Sólo charlas en las que participás · transcripción por internet con tu cuenta"
                         else "Todo se procesa en tu teléfono · sólo charlas en las que participás",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
@@ -947,7 +947,7 @@ class MainActivity : ComponentActivity() {
         Text("Cuni recuerda lo que hablaste, lo que prometiste y lo que te prometieron. Para que no tengas que acordarte de todo.",
             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(28.dp))
-        Benefit(R.drawable.ic_shield, "Privado por defecto", "Todo se procesa en tu teléfono. Si querés, después podés activar una transcripción más rápida con tu propia cuenta gratuita de Cloudflare.")
+        Benefit(R.drawable.ic_shield, "Privado por defecto", "Todo se procesa en tu teléfono. Si querés, después podés activar una transcripción más rápida con tu propia cuenta gratuita de Groq o Cloudflare.")
         Benefit(R.drawable.ic_forum, "Sólo tus charlas", "Ignora la TV, la música y las conversaciones ajenas.")
         Benefit(R.drawable.ic_wave, "Vos decidís qué queda", "Borrá una frase, un audio o una charla entera cuando quieras.")
     }

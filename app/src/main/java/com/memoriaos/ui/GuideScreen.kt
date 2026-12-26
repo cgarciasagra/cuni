@@ -165,7 +165,7 @@ private val features = listOf(
         "Grabá historias y voces de tu familia con preguntas guiadas. Se guardan verificadas y podés respaldarlas cifradas en Drive, una SD o tu PC.",
         vector = Icons.Outlined.Favorite),
     Feature("Privacidad y borrado",
-        "Por defecto todo se procesa en tu teléfono. Si activás Cloudflare, sólo el audio de tus charlas viaja a tu cuenta para transcribirse (no se guarda allá ni se usa para entrenar). Modo privado con un toque, y borrás una frase, un audio, una charla, una persona o las últimas 24 horas cuando quieras.",
+        "Por defecto todo se procesa en tu teléfono. Si activás la transcripción por internet, sólo el audio de tus charlas viaja a tu cuenta de Groq o de Cloudflare para pasarse a texto. Modo privado con un toque, y borrás una frase, un audio, una charla, una persona o las últimas 24 horas cuando quieras.",
         vector = Icons.Outlined.Lock),
 )
 
@@ -245,7 +245,7 @@ internal fun MainActivity.GuideScreen(onClose: () -> Unit) {
             item {
                 Spacer(Modifier.height(8.dp))
                 Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("¡Entendido!") }
-                Text("Lo que escucha queda en tu teléfono. La única excepción es la transcripción con Cloudflare, si la activás.",
+                Text("Lo que escucha queda en tu teléfono. Las excepciones son la transcripción por internet y la inteligencia artificial, si las activás.",
                     style = MaterialTheme.typography.bodySmall, color = Brand.Paused, modifier = Modifier.padding(top = 12.dp))
             }
         }
