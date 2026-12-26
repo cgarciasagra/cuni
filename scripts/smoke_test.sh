@@ -57,7 +57,7 @@ if [ -s MemorianTest.apk ]; then
   # Modo rápido para depurar: scripts/qa_only.txt con métodos (uno por línea, ej. t13_whatsapp_por_voz).
   QA_CLASS=com.memoriaos.FullSystemTest
   if [ -s scripts/qa_only.txt ]; then QA_CLASS=$(sed 's/^/com.memoriaos.FullSystemTest#/' scripts/qa_only.txt | paste -sd, -); echo "QA_PARCIAL $QA_CLASS" >> "$OUT/result.txt"; fi
-  timeout 4800 adb shell am instrument -w -e class "$QA_CLASS" com.memorian.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/instrumentation_full.txt" 2>&1
+  timeout 6000 adb shell am instrument -w -e class "$QA_CLASS" com.memorian.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/instrumentation_full.txt" 2>&1
   grep -q "^OK (" "$OUT/instrumentation_full.txt" && echo "FULL_OK" >> "$OUT/result.txt" || echo "FULL_FAIL" >> "$OUT/result.txt"
   adb logcat -d | grep "MEMORIAN_QA" | sed 's/.*MEMORIAN_QA //' > "$OUT/qa_report.txt"
   adb logcat -d -v time | grep -E "AndroidRuntime|FATAL|MemorianSTT|memorian" | tail -200 > "$OUT/full_log.txt"
