@@ -90,62 +90,38 @@ object GeneralAnswer {
 }
 
 /**
- * Gemini (Google AI Studio, plan gratis) con TU clave, guardada cifrada en el teléfono. Va primero; si se queda sin cupo
- * pasa al modelo liviano y después a Cloudflare. Viaja lo mismo que a Cloudflare: tu frase y lo relevante, nunca audios.
+ * Gemini (Google AI Studio, plan gratis) con TU clave, guardada cifrada en el teléfono. Va primero; si un modelo falla
+ * prueba el siguiente y después Cloudflare. Viaja lo mismo que a Cloudflare: tu frase y lo relevante, nunca audios.
  */
 object Gemini {
     const val KEY = "gemini_api_key"
-    private val MODELS = listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest")
-    private val outUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    @Volatile var lastError: String? = null
+    private val core = GeminiCore()
+    val lastError: String? get() = core.lastError
 
     fun ready(ctx: Context) = ctx.graph.secrets.has(KEY)
-    fun outOfQuota(): Boolean = MODELS.all { (outUntil[it] ?: 0L) > System.currentTimeMillis() }
+    fun outOfQuota(): Boolean = core.outOfQuota()
+
+    /** Guarda la clave (o la borra con null) y olvida los avisos de la anterior. */
+    fun setKey(ctx: Context, key: String?) { ctx.graph.secrets.put(KEY, key?.let(GeminiCore::cleanKey)); core.reset() }
 
     suspend fun generate(ctx: Context, system: String, turns: List<Pair<String, String>>, maxTokens: Int): String? = withContext(Dispatchers.IO) {
         val key = ctx.graph.secrets.get(KEY) ?: return@withContext null
-        for (model in MODELS) {
-            if ((outUntil[model] ?: 0L) > System.currentTimeMillis()) continue
-            val r = call(key, model, system, turns, maxTokens, thinkingOff = true)
-            when {
-                r.text != null -> { lastError = null; return@withContext r.text }
-                r.code == 400 -> call(key, model, system, turns, maxTokens, thinkingOff = false).text?.let { lastError = null; return@withContext it }
-                r.code == 429 -> {
-                    // Límite por minuto (se libera solo) o del día (se renueva a la medianoche del Pacífico).
-                    val perDay = r.body.contains("PerDay", true) || r.body.contains("per day", true)
-                    outUntil[model] = System.currentTimeMillis() + if (perDay) 6 * 3_600_000L else 60_000L
-                    lastError = "Cupo de Gemini agotado (${if (perDay) "por hoy" else "por un minuto"})"
-                }
-                r.code == 401 || r.code == 403 -> { lastError = "La clave de Gemini no es válida"; return@withContext null }
-                r.code == 404 -> outUntil[model] = System.currentTimeMillis() + 7 * 86_400_000L   // modelo que ya no existe
-                else -> { lastError = "Gemini no respondió (${r.code})"; return@withContext null }
-            }
-        }
-        null
+        core.ask { model, light -> call(key, model, GeminiCore.requestBody(model, system, turns, maxTokens, light)) }
     }
 
-    private class Res(val code: Int, val text: String?, val body: String)
-
-    private fun call(key: String, model: String, system: String, turns: List<Pair<String, String>>, maxTokens: Int, thinkingOff: Boolean): Res = runCatching {
-        val contents = JSONArray()
-        turns.forEach { (r, t) -> contents.put(JSONObject().put("role", if (r == "assistant") "model" else "user").put("parts", JSONArray().put(JSONObject().put("text", t)))) }
-        val gen = JSONObject().put("maxOutputTokens", maxTokens + if (thinkingOff) 64 else 1024).put("temperature", 0.6)
-        if (thinkingOff) gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-        val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
-            .put("contents", contents).put("generationConfig", gen)
+    private fun call(key: String, model: String, body: String): GeminiCore.Res = runCatching {
         val c = (URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"; connectTimeout = 6_000; readTimeout = 15_000; doOutput = true
+            requestMethod = "POST"; connectTimeout = 6_000; readTimeout = 12_000; doOutput = true
             setRequestProperty("x-goog-api-key", key); setRequestProperty("Content-Type", "application/json")
         }
         try {
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            c.outputStream.use { it.write(body.toByteArray()) }
             val code = c.responseCode
-            if (code !in 200..299) return@runCatching Res(code, null, c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
+            if (code !in 200..299) return@runCatching GeminiCore.Res(code, null, c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
             val json = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
             val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             val text = buildString { for (i in 0 until (parts?.length() ?: 0)) parts!!.getJSONObject(i).takeIf { !it.optBoolean("thought") }?.let { append(it.optString("text")) } }.trim()
-            Res(code, text.takeIf { it.isNotBlank() }, "")
+            GeminiCore.Res(code, text.takeIf { it.isNotBlank() })
         } finally { c.disconnect() }
-    }.getOrElse { Res(-1, null, it.message.orEmpty()) }
+    }.getOrElse { GeminiCore.Res(-1, null, it.message.orEmpty()) }
 }

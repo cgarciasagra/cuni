@@ -103,7 +103,7 @@ private fun MainActivity.GroqSettings() {
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             androidx.compose.material3.Button(enabled = !testing && (typed.isNotBlank() || hasKey), onClick = {
-                if (typed.isNotBlank()) graph.secrets.put(key, typed)
+                if (typed.isNotBlank()) graph.secrets.put(key, com.memoriaos.query.GeminiCore.cleanKey(typed))
                 typed = ""; testing = true; status = "Probando…"
                 scope.launch {
                     status = runCatching {
@@ -315,7 +315,7 @@ internal fun MainActivity.SettingsScreen() {
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         androidx.compose.material3.Button(enabled = !gemTesting && (gemKey.isNotBlank() || hasGem), onClick = {
-                            if (gemKey.isNotBlank()) graph.secrets.put(com.memoriaos.query.Gemini.KEY, gemKey)
+                            if (gemKey.isNotBlank()) com.memoriaos.query.Gemini.setKey(this@SettingsScreen, gemKey)
                             gemKey = ""; gemTesting = true; gemStatus = "Probando…"
                             scope.launch {
                                 val r = com.memoriaos.query.Gemini.generate(this@SettingsScreen, "Respondé sólo: Hola.", listOf("user" to "Hola"), 20)
@@ -325,7 +325,7 @@ internal fun MainActivity.SettingsScreen() {
                             }
                         }) { Text("Guardar y probar") }
                         if (hasGem) androidx.compose.material3.OutlinedButton(onClick = {
-                            graph.secrets.put(com.memoriaos.query.Gemini.KEY, null); gemStatus = "Clave de Gemini borrada. Cuni usa sólo Cloudflare."
+                            com.memoriaos.query.Gemini.setKey(this@SettingsScreen, null); gemStatus = "Clave de Gemini borrada. Cuni usa sólo Cloudflare."
                         }) { Text("Quitar") }
                     }
                     gemStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }

@@ -872,6 +872,28 @@ class FullSystemTest {
         assertTrue("Fallaron: $fails", fails.isEmpty())
     }
 
+    // ───────── 21d. Gemini: pasa al modelo siguiente y dice el motivo real (respuestas simuladas) ─────────
+    @Test fun t21d_gemini_modelos_y_motivos() {
+        val R = com.memoriaos.query.GeminiCore
+        val m = R.MODELS
+        val c = com.memoriaos.query.GeminiCore()
+        val ans = c.ask { model, light -> when {
+            model == m[0] -> com.memoriaos.query.GeminiCore.Res(-1, null)
+            light -> com.memoriaos.query.GeminiCore.Res(400, null, "Request contains an invalid argument.")
+            else -> com.memoriaos.query.GeminiCore.Res(200, "hola") } }
+        check("gemini_sigue_con_otro_modelo", ans == "hola" && c.lastError == null, "$ans ${c.lastError}")
+        val body = org.json.JSONObject(R.requestBody(m[0], "sistema", listOf("user" to "hola"), 20, true))
+        check("gemini_pedido_actualizado", body.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel") == "minimal", body)
+        c.ask { _, _ -> com.memoriaos.query.GeminiCore.Res(401, null) }
+        val bad = c.lastError
+        c.ask { _, _ -> com.memoriaos.query.GeminiCore.Res(403, null, "Your project has been denied access. Please contact support.") }
+        check("gemini_dice_el_motivo_real", bad!!.contains("no reconoce") && c.lastError!!.contains("La clave está bien"), "$bad / ${c.lastError}")
+        com.memoriaos.query.Gemini.setKey(ctx, " AQ.prueba\u200B-1\n")
+        val saved = g.secrets.get(com.memoriaos.query.Gemini.KEY)
+        com.memoriaos.query.Gemini.setKey(ctx, null)
+        check("gemini_limpia_la_clave", saved == "AQ.prueba-1" && !com.memoriaos.query.Gemini.ready(ctx))
+    }
+
     @Test fun t22_rendimiento() {
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         qa("INFO memoria_total_pss=${mi.totalPss / 1024} MB")
