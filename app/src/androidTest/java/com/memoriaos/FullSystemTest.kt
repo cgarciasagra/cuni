@@ -291,6 +291,11 @@ class FullSystemTest {
         check("modo_privado", waitFor { MemoryForegroundService.ui.value.state == CaptureState.PRIVATE_MODE })
         MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_PRIVATE_OFF)
         check("reanudar", waitFor { MemoryForegroundService.ui.value.state != CaptureState.PRIVATE_MODE })
+        // El botón "Hablar con Cuni" pausa el micrófono y al terminar NO deja la app en "Modo privado".
+        MemoryForegroundService.pauseForListening()
+        check("boton_pausa", waitFor { MemoryForegroundService.ui.value.state == CaptureState.PRIVATE_MODE })
+        MemoryForegroundService.resumeAfterListening()
+        check("boton_no_queda_privado", waitFor { MemoryForegroundService.ui.value.state != CaptureState.PRIVATE_MODE })
         MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_FORCE_ON)
         check("grabar_esta_charla", waitFor { MemoryForegroundService.ui.value.forcedUntil > System.currentTimeMillis() })
         MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_STOP)

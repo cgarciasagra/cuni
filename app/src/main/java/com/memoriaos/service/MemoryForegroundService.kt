@@ -71,6 +71,16 @@ data class ServiceUiState(
 class MemoryForegroundService : LifecycleService() {
 
     companion object {
+        /**
+         * Pausa corta del micrófono para "Hablar con Cuni" SIN intents: en el mismo proceso, y vence sola a los 60 s.
+         * (Antes, si el aviso de reanudar no llegaba, la escucha quedaba pausada y la app mostraba "Modo privado".)
+         */
+        @Volatile var listenPauseUntil = 0L
+            private set
+        @Volatile private var instance: java.lang.ref.WeakReference<MemoryForegroundService>? = null
+        fun pauseForListening() { listenPauseUntil = System.currentTimeMillis() + 60_000; instance?.get()?.applyPause() }
+        fun resumeAfterListening() { listenPauseUntil = 0L; instance?.get()?.applyPause() }
+
         private const val TAG = "MemoryFGS"
         const val ACTION_START = "com.memoriaos.START"
         const val ACTION_PRIVATE_ON = "com.memoriaos.PRIVATE_ON"
@@ -112,6 +122,15 @@ class MemoryForegroundService : LifecycleService() {
     private var pipeline: AudioFilterPipeline? = null
     private var userPrivate = false
     private var suspended = false
+    private var suspendedAt = 0L
+
+    /** Recalcula si el micrófono tiene que estar cerrado (privado, enrolamiento/bóveda, o el botón escuchando). */
+    private fun applyPause() {
+        val now = System.currentTimeMillis()
+        // Una pausa pedida por intent (enrolamiento, bóveda) nunca queda colgada más de 10 min.
+        if (suspended && now - suspendedAt > 10 * 60_000L) suspended = false
+        lifecycleScope.launch { signals.setPrivate(userPrivate || suspended || now < listenPauseUntil); reevaluate() }
+    }
     private var forcedUntil = 0L
     private var lastHome: Boolean? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -120,6 +139,7 @@ class MemoryForegroundService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        instance = java.lang.ref.WeakReference(this)
         signals = ContextSignals(this, graph.settings)
         signals.start()
         lifecycleScope.launch { signals.snapshot.collect { reevaluate() } }
@@ -128,6 +148,7 @@ class MemoryForegroundService : LifecycleService() {
             while (isActive) {
                 delay(30_000)
                 if (forcedUntil in 1..System.currentTimeMillis()) setForced(0L)   // venció "Grabar esta charla"
+                applyPause()   // vencen solas las pausas cortas
                 reevaluate()
                 if (captureJob != null) graph.settings.lastCaptureAliveAt = System.currentTimeMillis()   // para el aviso "no te escuché hoy"
             }
@@ -139,8 +160,8 @@ class MemoryForegroundService : LifecycleService() {
         when (intent?.action ?: ACTION_START) {
             ACTION_START -> if (!goForeground()) return START_NOT_STICKY
             ACTION_PRIVATE_ON -> userPrivate = true
-            ACTION_PRIVATE_OFF -> userPrivate = false
-            ACTION_SUSPEND -> suspended = true
+            ACTION_PRIVATE_OFF -> { userPrivate = false; suspended = false; listenPauseUntil = 0L }   // "Reanudar" siempre reabre el micrófono
+            ACTION_SUSPEND -> { suspended = true; suspendedAt = System.currentTimeMillis() }
             ACTION_UNSUSPEND -> suspended = false
             ACTION_STOP -> { graph.settings.captureWanted = false; shutdown(); return START_NOT_STICKY }
             ACTION_FORCE_ON -> setForced(intent?.getLongExtra(EXTRA_UNTIL, 0L)?.takeIf { it > System.currentTimeMillis() }
@@ -154,7 +175,7 @@ class MemoryForegroundService : LifecycleService() {
             }
             ACTION_CUT -> pipeline?.requestCut()
         }
-        signals.setPrivate(userPrivate || suspended)
+        signals.setPrivate(userPrivate || suspended || System.currentTimeMillis() < listenPauseUntil)
         reevaluate()
         return START_STICKY
     }

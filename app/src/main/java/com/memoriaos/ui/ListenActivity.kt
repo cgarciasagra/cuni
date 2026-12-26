@@ -108,7 +108,7 @@ class ListenActivity : ComponentActivity() {
             status.value = "Falta el permiso del micrófono"; return
         }
         // Libera el micrófono de la escucha continua y arranca.
-        runCatching { startService(Intent(this, MemoryForegroundService::class.java).setAction(MemoryForegroundService.ACTION_SUSPEND)) }
+        MemoryForegroundService.pauseForListening()
         window.decorView.postDelayed({ start() }, 450)
     }
 
@@ -231,9 +231,14 @@ class ListenActivity : ComponentActivity() {
         finish()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) { MemoryForegroundService.resumeAfterListening(); if (!isFinishing) finish() }
+    }
+
     override fun onDestroy() {
         recognizer?.destroy(); recognizer = null
-        runCatching { startService(Intent(this, MemoryForegroundService::class.java).setAction(MemoryForegroundService.ACTION_UNSUSPEND)) }
+        MemoryForegroundService.resumeAfterListening()
         super.onDestroy()
     }
 }
