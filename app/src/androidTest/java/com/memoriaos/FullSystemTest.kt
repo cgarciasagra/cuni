@@ -64,6 +64,9 @@ import java.util.concurrent.TimeUnit
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class FullSystemTest {
+    /** Ninguna prueba puede colgar todo el robot: a los 15 min falla y muestra dónde quedó trabada. */
+    @get:org.junit.Rule val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.builder()
+        .withTimeout(15, TimeUnit.MINUTES).withLookingForStuckThread(true).build()
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
     private val g get() = ctx.graph
     private val assets get() = InstrumentationRegistry.getInstrumentation().context.assets

@@ -225,8 +225,22 @@ object VoiceAssistant {
         if (ctx.graph.settings.pendingAlert.isNotBlank() && com.memoriaos.work.FamilyAlert.isOk(text)) {
             com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { reply(ctx, it) }; return true
         }
-        // La IA te hizo una pregunta: tu respuesta sigue la charla sin repetir «Cuni».
-        if ((spokenAt < AiBrain.followUntil || inConversation(ctx, spokenAt)) && text.trim().length >= 2) { ask(ctx, text); return true }
+        // Respuesta a "¿Querés un resumen o lo que dijo cada uno?": va primero, antes que la charla general.
+        pending?.let { (episode, until) ->
+            val choice = if (spokenAt <= until) choiceOf(text) else null
+            if (choice != null) {
+                pending = null
+                val engine = ctx.graph.queryEngine
+                when (choice) {
+                    Choice.SUMMARY -> reply(ctx, engine.conversationSummary(episode))
+                    Choice.EACH -> reply(ctx, engine.conversationBySpeaker(episode))
+                    Choice.NONE -> reply(ctx, "Dale.")
+                }
+                return true
+            }
+        }
+        // La IA te hizo una pregunta, o Cuni acaba de responder: lo que digas sigue la charla sin repetir «Cuni».
+        if ((spokenAt < AiBrain.followUntil || inConversation(ctx, spokenAt)) && text.trim().length >= 2) { pending = null; ask(ctx, text); return true }
         if (com.memoriaos.work.Companion.active) {
             com.memoriaos.work.Companion.reply(ctx, text)?.let { reply(ctx, it); return true }
         }
