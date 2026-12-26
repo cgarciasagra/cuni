@@ -231,6 +231,50 @@ internal fun MainActivity.SettingsScreen() {
         }
 
         item {
+            SectionLabel("Inteligencia artificial")
+            var gemKey by remember { mutableStateOf("") }
+            var gemStatus by remember { mutableStateOf<String?>(null) }
+            var gemTesting by remember { mutableStateOf(false) }
+            val hasGem = remember(gemStatus) { graph.secrets.has(com.memoriaos.query.Gemini.KEY) }
+            SettingGroup {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Gemini de Google (gratis): Cuni lo usa primero y, si se queda sin cupo, usa Cloudflare.",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Text("Cómo conseguir tu clave (2 minutos, sin tarjeta):\n" +
+                        "1. Entrá a aistudio.google.com con tu cuenta de Google\n" +
+                        "2. Tocá «Get API key» → «Create API key»\n" +
+                        "3. Copiala y pegala acá abajo (no la mandes por chat ni WhatsApp)\n\n" +
+                        "Privacidad: en el plan gratis Google puede usar lo que se le manda para mejorar sus productos. " +
+                        "Cuni sólo manda tu pregunta y los pedacitos de tus charlas necesarios para contestarla; nunca audios ni tu memoria completa.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(gemKey, { gemKey = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(if (hasGem) "Clave de Gemini (ya guardada; pegá otra para cambiarla)" else "Clave de Gemini") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.Button(enabled = !gemTesting && (gemKey.isNotBlank() || hasGem), onClick = {
+                            if (gemKey.isNotBlank()) graph.secrets.put(com.memoriaos.query.Gemini.KEY, gemKey)
+                            gemKey = ""; gemTesting = true; gemStatus = "Probando…"
+                            scope.launch {
+                                val r = com.memoriaos.query.Gemini.generate(this@SettingsScreen, "Respondé sólo: Hola.", listOf("user" to "Hola"), 20)
+                                gemStatus = if (r != null) "✓ Gemini funciona. Desde ahora Cuni le pregunta primero a Gemini."
+                                    else "✗ ${com.memoriaos.query.Gemini.lastError ?: "No respondió. Revisá la clave y la conexión."}"
+                                gemTesting = false
+                            }
+                        }) { Text("Guardar y probar") }
+                        if (hasGem) androidx.compose.material3.OutlinedButton(onClick = {
+                            graph.secrets.put(com.memoriaos.query.Gemini.KEY, null); gemStatus = "Clave de Gemini borrada. Cuni usa sólo Cloudflare."
+                        }) { Text("Quitar") }
+                    }
+                    gemStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    val cfQuota = com.memoriaos.query.GeneralAnswer.cloudflareOutOfQuota()
+                    Text((if (hasGem) "Gemini: cargada" + (com.memoriaos.query.Gemini.lastError?.let { " · $it" } ?: "") else "Gemini: sin cargar") +
+                        "\nCloudflare: " + (if (s.cloudflareAccountId.isBlank()) "sin cargar" else if (cfQuota) "cupo de hoy agotado (vuelve a las 21 hs)" else "lista"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        item {
             SectionLabel("Privacidad")
             SettingGroup {
                 SettingRow("Conservar el audio", retentionLabels.first { it.first == retention }.second, vector = Icons.Outlined.Lock, onClick = { dialog = "retention" })

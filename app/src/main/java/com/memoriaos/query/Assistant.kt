@@ -29,7 +29,8 @@ object Assistant {
                 if (w != null && !w.startsWith("Entendí") && !w.startsWith("No ")) { AiBrain.remember(text, w); return QueryResult.Text(w) }
             }
             AiBrain.handle(ctx, text)?.let { return QueryResult.Text(it) }
-            // Si la IA no respondió (cupo del día agotado, error), siguen las reglas del teléfono.
+            // Si la IA no respondió (cupo del día agotado, error), siguen las reglas del teléfono; si ellas tampoco
+            // saben, se avisa que se terminó el cupo (no "no tengo nada guardado").
         }
         // Ayudas del día a día (sin tocar tu memoria): hora, clima, auto, rutinas, hilo perdido, tu día.
         Clock.answer(text)?.let { return QueryResult.Text(it) }
@@ -69,12 +70,13 @@ object Assistant {
             return QueryResult.Text(WebKnowledge.answer(web))
         }
         val r = g.queryEngine.answer(text)
+        if (r is QueryResult.NotFound && allowAi && GeneralAnswer.quotaHit(ctx)) return QueryResult.Text(GeneralAnswer.quotaMessage(ctx))
         // Nada en tu memoria y es una pregunta general: se averigua afuera (sólo viaja la pregunta).
         if (r is QueryResult.NotFound && intent is QueryIntent.Search && GeneralAnswer.looksGeneral(text)) {
             if (!g.settings.webAnswers) return QueryResult.Text("No encontré eso en tu memoria, y las preguntas a internet están apagadas en Ajustes.")
             if (!SttFactory.online(ctx)) return QueryResult.Text("No encontré eso en tu memoria y ahora no tengo internet para averiguarlo.")
-            if (!GeneralAnswer.available(ctx)) return QueryResult.Text("No encontré eso en tu memoria. Para preguntas generales como esa, cargá tu cuenta de Cloudflare en Ajustes y te las respondo.")
-            return QueryResult.Text(GeneralAnswer.ask(ctx, text) ?: "No pude conseguir la respuesta en internet. Probá de nuevo en un rato.")
+            if (!GeneralAnswer.available(ctx)) return QueryResult.Text("No encontré eso en tu memoria. Para preguntas generales como esa, cargá tu clave de Gemini o tu cuenta de Cloudflare en Ajustes y te las respondo.")
+            return QueryResult.Text(GeneralAnswer.ask(ctx, text) ?: if (GeneralAnswer.quotaHit(ctx)) GeneralAnswer.quotaMessage(ctx) else "No pude conseguir la respuesta en internet. Probá de nuevo en un rato.")
         }
         return r
     }

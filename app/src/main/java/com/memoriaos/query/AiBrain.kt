@@ -35,7 +35,7 @@ object AiBrain {
 
     fun configured(ctx: Context): Boolean {
         val g = ctx.graph
-        return g.settings.aiBrain && g.settings.cloudflareAccountId.isNotBlank() && g.secrets.has(SttFactory.TOKEN_KEY)
+        return g.settings.aiBrain && (GeneralAnswer.cloudflareReady(ctx) || Gemini.ready(ctx))
     }
 
     const val OFFLINE = "No puedo responderte sin internet. Conectate y preguntame de nuevo."
