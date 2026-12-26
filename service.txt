@@ -1,0 +1,21 @@
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  User 0 active services:
+  * ServiceRecord{d490430 u0 com.memorian/com.memoriaos.service.MemoryForegroundService}
+    intent={act=com.memoriaos.START cmp=com.memorian/com.memoriaos.service.MemoryForegroundService}
+    packageName=com.memorian
+    processName=com.memorian
+    baseDir=/data/app/~~HrTA406fCFZTVAr8ESSEUw==/com.memorian-3t6hQXbIQDAbAPuvs5ZXnw==/base.apk
+    dataDir=/data/user/0/com.memorian
+    app=ProcessRecord{8641f1d 10569:com.memorian/u0a192}
+    mAllowWhileInUsePermissionInFgsReason=PROC_STATE_TOP
+    allowUiJobScheduling=true
+    recentCallingPackage=com.memorian
+    recentCallingUid=10192
+    allowStartForeground=PROC_STATE_TOP
+    startForegroundCount=1
+    infoAllowStartForeground=[callingPackage: com.memorian; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { act=com.memoriaos.START cmp=com.memorian/com.memoriaos.service.MemoryForegroundService }; code:PROC_STATE_TOP; tempAllowListReason:<null>; targetSdkVersion:35; callerTargetSdkVersion:35; startForegroundCount:0; bindFromPackage:null: isBindService:false]
+    isForeground=true foregroundId=42 types=00000080 foregroundNoti=Notification(channel=capture shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x6a color=0x00000000 category=service groupKey=silent actions=3 vis=PRIVATE)
+    createTime=-46s882ms startingBgTimeout=--
+    lastActivity=-46s882ms restartTime=-46s882ms createdFromFg=true
+    startRequested=true delayedStop=false stopIfKilled=false callStart=true lastStartId=1
+ startCommandResult=1

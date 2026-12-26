@@ -1,0 +1,8 @@
+
+com.memoriaos.FullSystemTest:...................
+
+Time: 3,591.496
+
+OK (19 tests)
+
+

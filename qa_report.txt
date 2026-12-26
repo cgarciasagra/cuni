@@ -1,0 +1,253 @@
+PASS enrolamiento umbral=0.64346665
+PASS tv_sola_no_se_guarda simTV=0.22783954 umbral=0.64346665
+INFO cascada_tiempo_real factor=0.74 (menor a 1 = más rápido que el tiempo real)
+PASS musica_no_se_guarda descartes_musica=0
+PASS charla_detectada guardados=6 simUltima=0.430157
+INFO frases_tuyas_entendidas=[hola, fan, comontas. Te quería contar que mañana a las 9 te paso el presupuesto de la oficina., Buenísimo, dejé las llaves en el cajón de la entrada por si las necesitas.]
+PASS charla_con_hablantes [false, true, true, false, true, false, false, true]
+PASS recordame_por_voz_detectado [Recordame en 20 minutos sacar la ropa del lava ropas.]
+INFO transcripcion_automatica 84033 ms progreso=ProgressInfo(episodeId=5, doneSec=25.088, totalSec=25.088, engine=, error=null, stage=summary, startedAt=1798264899769, updatedAt=1798265071428, batchSec=0.0)
+PASS transcripcion_termina_sola DONE null
+PASS que_dije_responde Tu última charla fue hace 3 min con Juan.
+PASS alarma_programada ActionItemEntity(id=7, episodeId=6, personId=null, description=Sacar la ropa del lava ropas, dueAt=1798266273981, confidence=ALTA, status=CONFIRMED, calendarEventId=null, owed=BY_ME, createdAt=1798265073991, recurrence=null)
+PASS aviso_de_confirmacion [Hola, soy Cuni, tu segundo cerebro. Escucho tus charlas, te recuerdo lo que tenés que hacer y te contesto cuando me hablás. Todo queda guardado en tu teléfono. Cuando quieras, tocá el botón Empezar, abajo a la derecha., Listo. Te lo recuerdo cuando veas a Juan., Listo, te lo recuerdo en 20 minutos: Sacar la ropa. Va a sonar como alarma., Listo, te lo recuerdo en 20 minutos: Sacar la ropa del lava ropas. Va a sonar como alarma., ¿Conservás el audio de la charla con Juan (hoy 05:55)? | Vos: la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia. Juan: Perfecto, yo te mando los planos nel departamento del , ¿Conservás el audio de la charla con Juan (hoy 06:00)? | Vos: - Te quería contar que mañana a las nueve te paso el presupuesto de la oficina. Otro 2: - Persector, yo te mando los planos del departamento en lunes. - El, Ahora que estás con Juan | • Le devuelva el libro]
+PASS alarma_suena [¿Conservás el audio de la charla con Juan (hoy 05:55)? | Vos: la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia. Juan: Perfecto, yo te mando los planos nel departamento del , ¿Conservás el audio de la charla con Juan (hoy 06:00)? | Vos: - Te quería contar que mañana a las nueve te paso el presupuesto de la oficina. Otro 2: - Persector, yo te mando los planos del departamento en lunes. - El, null | null, ⏰ Recordatorio | Sacar la ropa del lava ropas, Ahora que estás con Juan | • Le devuelva el libro]
+PASS posponer_10_min 1798265681023
+PASS pospuesta_no_suena_antes 
+PASS listo_lo_marca_hecho 
+INFO escuchado=[CMD:Recordame cuando vea Juan que les devuelva el libro., UTT:Colajuan, comandas, todo bien.]
+PASS situacion_detectada_por_voz [CMD:Recordame cuando vea Juan que les devuelva el libro., UTT:Colajuan, comandas, todo bien.]
+INFO nombre_entendido=true (voz sintética; con voz humana se entiende mejor)
+PASS situacion_creada ContextReminderEntity(id=2, kind=PERSON, personId=1, personName=Juan, task=Les devuelva el libro, createdAt=1798265159097, status=OPEN, firedAt=null)
+PASS situacion_salta_al_saludar [CMD:Recordame cuando vea Juan que les devuelva el libro., UTT:Colajuan, comandas, todo bien.]
+PASS borrar_frase 
+PASS borrar_audio_conserva_texto 
+PASS borrar_persona 
+PASS boveda_exporta 300742
+PASS boveda_verifica 
+PASS boveda_rechaza_clave_mala 
+PASS boveda_detecta_manipulacion 
+PASS evento_en_calendario_memorian ActionItemEntity(id=10, episodeId=10, personId=null, description=Llamar al plomero, dueAt=1798365600000, confidence=ALTA, status=SENT_TO_CALENDAR, calendarEventId=1, owed=BY_ME, createdAt=1798265167785, recurrence=null) -> Llamar al plomero
+PASS brief_antes_de_reunion [Transcribiendo tu charla de las 06:04 | 94 % · casi listo, ¿Conservás el audio de la charla con Juan (hoy 05:55)? | Vos: la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia. Juan: Perfecto, yo te mando los planos nel departamento del , ¿Conservás el audio de la charla con Juan (hoy 06:00)? | Vos: - Te quería contar que mañana a las nueve te paso el presupuesto de la oficina. Otro 2: - Persector, yo te mando los planos del departamento en lunes. - El, Ahora que estás con Juan | • Les devuelva el libro, null | null, Ahora que estás con Juan | • Le devuelva el libro, En 29 min: Juan | Con Juan: hablaron hoy. Acordate: Le devuelva el libro; Les devuelva el libro. Vos: Recordame cuando vea Juan que les devuelva el libro. Vos le debías: Te quería contar que mañana a las nueve te paso el presupuesto de la oficina; Pasarle el presupuesto mañana a las 10. Juan te debía: Mandarte los planos del departamento el lunes; Mandarte los planos nel departamento del lunes. Dato: su hija se llama Sofía. Para arrancar: ¿Qué novedades hay desde la última vez?]
+PASS servicio_arranca ServiceUiState(running=true, forcedUntil=0, state=AMBIENT_WATCH, error=null, stats=com.memoriaos.audio.PipelineStats@dd1dd8)
+PASS modo_privado 
+PASS reanudar 
+PASS boton_pausa 
+PASS boton_no_queda_privado 
+PASS grabar_esta_charla 
+PASS detener 
+INFO cascada[sim/cmd_escuchar_mama.wav] frase 928ms sim=0.6411763 owner=false cont=false
+INFO detector[sim/cmd_escuchar_mama.wav] llega 1798265174847-1798265175775 (anterior termina null)
+INFO detector[sim/cmd_escuchar_mama.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265177823 ultima_termina=1798265175775
+INFO detector[sim/cmd_escuchar_mama.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265177823 ultima_termina=1798265175775
+INFO detector[sim/cmd_escuchar_mama.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265177823 ultima_termina=1798265175775
+INFO detector[sim/cmd_escuchar_mama.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265177823 ultima_termina=1798265175775
+INFO detector[sim/cmd_escuchar_mama.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265177823 ultima_termina=1798265175775
+INFO detector[sim/cmd_escuchar_mama.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265177823 ultima_termina=1798265175775
+INFO cascada[sim/cmd_escuchar_mama.wav] frase 1536ms sim=0.8163205 owner=true cont=false
+INFO detector[sim/cmd_escuchar_mama.wav] llega 1798265176031-1798265177567 (anterior termina 1798265175775)
+INFO detector[sim/cmd_escuchar_mama.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265179519 ultima_termina=1798265177567
+INFO detector[sim/cmd_escuchar_mama.wav] transcribo 2 pedazo(s), 2764 ms
+INFO detector[sim/cmd_escuchar_mama.wav] entendí «Memorí ex, adora vas a escuchar a mamá.» → StartPerson (45515 ms)
+INFO escuchado=[ACT:StartPerson(name=Mamá)]
+PASS orden_escuchar_a_mama_por_voz [ACT:StartPerson(name=Mamá)]
+PASS charla_con_mama_grabada 11
+INFO progreso_mama porcentajes_vistos=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 100] eta_estimada_al_inicio=2s real=123s notificacion_con_barra=true
+PASS barra_de_progreso_avanza [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 100]
+PASS notificacion_con_barra 
+PASS charla_de_mama_procesada DONE
+PASS voz_de_mama_aprendida 
+PASS mama_con_nombre_en_la_charla [Yo] colojuan comontas. Te quería contar que mañana a las nueve te paso el presupuesto de la oficina.
+PASS audio_conservado_para_siempre 
+PASS guardada_en_boveda_con_huella [Charla con Mamá · 26 dic · 06:11]
+INFO cascada[sim/cmd_listo.wav] frase 1312ms sim=0.71455747 owner=true cont=false
+INFO detector[sim/cmd_listo.wav] llega 1798265637947-1798265639259 (anterior termina null)
+INFO detector[sim/cmd_listo.wav] ¿transcribo? hablando_desde=null reloj_audio=1798265641339 ultima_termina=1798265639259
+INFO detector[sim/cmd_listo.wav] transcribo 1 pedazo(s), 1312 ms
+INFO detector[sim/cmd_listo.wav] entendí «listo memoriax.» → StopPerson (15717 ms)
+INFO escuchado=[ACT:StopPerson(name=null, forget=false)]
+PASS listo_memorian_por_voz [ACT:StopPerson(name=null, forget=false)]
+PASS sesion_terminada 
+INFO progreso_reconocimiento porcentajes_vistos=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 100] eta_estimada_al_inicio=2s real=112s notificacion_con_barra=true
+PASS reconoce_a_mama_por_la_voz [Yo] con la Juan Comontas. Te quería contar que mañana a las 9 te paso el presupuesto de la oficina.
+PASS nueva_charla_de_mama_a_la_boveda 
+INFO progreso_juan porcentajes_vistos=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 100] eta_estimada_al_inicio=2s real=124s notificacion_con_barra=true
+PASS no_confunde_a_juan_con_mama [Yo] o la Juan Comontas. Te quería contar que mañana a las nueve te paso el presupuesto de la oficina.
+INFO cascada[sim/cmd_whatsapp.wav] frase 2368ms sim=0.8447851 owner=true cont=false
+INFO detector[sim/cmd_whatsapp.wav] llega 1798266244510-1798266246878 (anterior termina null)
+INFO detector[sim/cmd_whatsapp.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266248638 ultima_termina=1798266246878
+INFO detector[sim/cmd_whatsapp.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266248638 ultima_termina=1798266246878
+INFO detector[sim/cmd_whatsapp.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266248638 ultima_termina=1798266246878
+INFO detector[sim/cmd_whatsapp.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266248638 ultima_termina=1798266246878
+INFO cascada[sim/cmd_whatsapp.wav] frase 1248ms sim=0.79363537 owner=true cont=false
+INFO detector[sim/cmd_whatsapp.wav] llega 1798266247134-1798266248382 (anterior termina 1798266246878)
+INFO detector[sim/cmd_whatsapp.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266250526 ultima_termina=1798266248382
+INFO detector[sim/cmd_whatsapp.wav] transcribo 2 pedazo(s), 3916 ms
+INFO detector[sim/cmd_whatsapp.wav] entendí «Memoriacs mandale un mensaje a Juan diciendo que llevo tarde.» → Message (14684 ms)
+INFO escuchado=[ACT:Message(channel=ANY, name=Juan, body=Llevo tarde.)]
+PASS orden_whatsapp_entendida [ACT:Message(channel=ANY, name=Juan, body=Llevo tarde.)]
+PASS mensaje_listo_en_notificacion [¿Conservás el audio de la charla con Juan (hoy 06:21)? | Vos: o la Juan Comontas. Te quería contar que mañana a las nueve te paso el presupuesto de la oficina. Juan: Persector, yo te mando los planos del departamento , Recordatorio sin atender | Sacar la ropa, ¿Conservás el audio de la charla con Juan (hoy 05:55)? | Vos: la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia. Juan: Perfecto, yo te mando los planos nel departamento del , ¿Conservás el audio de la charla con Juan (hoy 06:00)? | Vos: - Te quería contar que mañana a las nueve te paso el presupuesto de la oficina. Otro 2: - Persector, yo te mando los planos del departamento en lunes. - El, Ahora que estás con Juan | • Les devuelva el libro, null | null, Guardé la charla con Mamá | Está en la Bóveda familiar, con su audio original y huella de integridad., Guardé la charla con Mamá | Está en la Bóveda familiar, con su audio original y huella de integridad., Ahora que estás con Juan | • Le devuelva el libro, Mensaje para Juan listo | «Llevo tarde.», En 29 min: Juan | Con Juan: hablaron hoy. Acordate: Le devuelva el libro; Les devuelva el libro. Vos: Recordame cuando vea Juan que les devuelva el libro. Vos le debías: Te quería contar que mañana a las nueve te paso el presupuesto de la oficina; Pasarle el presupuesto mañana a las 10. Juan te debía: Mandarte los planos del departamento el lunes; Mandarte los planos nel departamento del lunes. Dato: su hija se llama Sofía. Para arrancar: ¿Qué novedades hay desde la última vez?]
+PASS abre_app_para_enviar Intent { act=android.intent.action.CHOOSER flg=0x10000000 (has extras) }
+INFO cascada[sim/ask_hablamos_juan.wav] frase 1824ms sim=0.80123687 owner=true cont=false
+INFO detector[sim/ask_hablamos_juan.wav] llega 1798266557640-1798266559464 (anterior termina null)
+INFO detector[sim/ask_hablamos_juan.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266561480 ultima_termina=1798266559464
+INFO detector[sim/ask_hablamos_juan.wav] transcribo 1 pedazo(s), 1824 ms
+INFO detector[sim/ask_hablamos_juan.wav] entendí «Memorías que hablamos con Juan?» → Ask (14476 ms)
+INFO escuchado=[ACT:Ask(question=Que hablamos con Juan)]
+PASS pregunta_con_memorian_por_voz [ACT:Ask(question=Que hablamos con Juan)]
+PASS repregunta_resumen_o_cada_uno Últimamente hablaste 7 veces con Juan; la última, a las 06:21. ¿Querés un resumen o lo que dijo cada uno?
+INFO cascada[sim/resp_cada_uno.wav] frase 1280ms sim=0.7540725 owner=true cont=false
+INFO detector[sim/resp_cada_uno.wav] llega 1798266867750-1798266869030 (anterior termina null)
+INFO detector[sim/resp_cada_uno.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266871014 ultima_termina=1798266869030
+INFO detector[sim/resp_cada_uno.wav] transcribo 1 pedazo(s), 1280 ms
+INFO detector[sim/resp_cada_uno.wav] entendí «lo que dijo cada uno.» → nada (14504 ms)
+PASS lo_que_dijo_cada_uno lo que dijo cada uno. -> Vos dijiste: o la Juan Comontas. Te quería contar que mañana a las nueve te paso el presupuesto de la oficina. Buenísimo, dejé las llaves en el cajón de la entrada por si las necesitas.
+INFO cascada[sim/resp_resumen.wav] frase 1792ms sim=0.80663264 owner=true cont=false
+INFO detector[sim/resp_resumen.wav] llega 1798266892073-1798266893865 (anterior termina null)
+INFO detector[sim/resp_resumen.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266895881 ultima_termina=1798266893865
+INFO detector[sim/resp_resumen.wav] transcribo 1 pedazo(s), 1792 ms
+INFO detector[sim/resp_resumen.wav] entendí «Dame el resumen, por favor.» → nada (14982 ms)
+PASS el_resumen Dame el resumen, por favor. -> Vos: o la Juan Comontas. Te quería contar que mañana a las nueve te paso el presupuesto de la oficina. Juan: Persector, yo te mando los planos del departamento en lunes. El jueves tengo la entrevista en el banco. Vos: Buenísimo, dejé las llaves en el cajón de la entrada por si las necesitas. Quedó p
+PASS sin_repregunta_no_interfiere 
+INFO edad=Meryl Streep (actriz estadounidense) tiene 77 años: nació el 22 de junio de 1949.
+PASS edad_de_una_actriz Meryl Streep (actriz estadounidense) tiene 77 años: nació el 22 de junio de 1949.
+INFO quien=Ricardo Alberto Darín es un actor, productor y director de cine argentino. Considerado uno de los mejores y más prolíferos actores de la Argentina, es mayormente conocido por su interpretación del estafador criminal Marcos en la película Nueve reinas (2000), y del perito judicial retirado Benjamín Espósito en el drama ganador del premio Óscar El secreto de sus ojos (2009).
+PASS quien_es Ricardo Alberto Darín es un actor, productor y director de cine argentino. Considerado uno de los mejores y más prolíferos actores de la Argentina, es mayormente conocido por su interpretación del estafador criminal Marcos en la película Nueve reinas (2000), y del perito judicial retirado Benjamín Espósito en el drama ganador del premio Óscar El secreto de sus ojos (2009).
+PASS fecha_de_fallecimiento Diego Maradona (futbolista y entrenador argentino) murió el 25 de noviembre de 2020, a los 60 años. Había nacido el 30 de octubre de 1960.
+PASS lo_tuyo_no_sale_a_internet • Juan su hija se llama Sofía
+PASS se_puede_apagar Las preguntas a internet están apagadas. Podés activarlas en Ajustes.
+INFO cascada[sim/cmd_sin_nombre.wav] frase 3136ms sim=0.8669705 owner=true cont=false
+INFO detector[sim/cmd_sin_nombre.wav] llega 1798266920399-1798266923535 (anterior termina null)
+INFO detector[sim/cmd_sin_nombre.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266925551 ultima_termina=1798266923535
+INFO detector[sim/cmd_sin_nombre.wav] transcribo 1 pedazo(s), 3136 ms
+INFO detector[sim/cmd_sin_nombre.wav] entendí «Recordame en 20 minutos sacar la ropa del lavarropas.» → nada (15579 ms)
+INFO escuchado=[UTT:Recordame en 20 minutos sacar la ropa del lavarropas.]
+PASS recordame_sin_memoriax_no_se_anota [UTT:Recordame en 20 minutos sacar la ropa del lavarropas.]
+INFO cascada[sim/cmd_hora.wav] frase 2016ms sim=0.77354753 owner=true cont=false
+INFO detector[sim/cmd_hora.wav] llega 1798266951464-1798266953480 (anterior termina null)
+INFO detector[sim/cmd_hora.wav] ¿transcribo? hablando_desde=null reloj_audio=1798266955592 ultima_termina=1798266953480
+INFO detector[sim/cmd_hora.wav] transcribo 1 pedazo(s), 2016 ms
+INFO detector[sim/cmd_hora.wav] entendí «Memorías, que horas?» → Ask (14546 ms)
+PASS hora_por_voz [ACT:Ask(question=Que horas)] -> Son las 6:41 de la mañana.
+INFO lo_que_escuche=Entry(id=13, at=1798266967677, audioMs=2016, sim=0.77354753, trusted=true, text=Memorías, que horas?, outcome=Pregunta: Que horas · Whisper, sttMs=14546, answer=null, totalMs=null, endedAtWall=1798266953131)
+PASS lo_que_escuche_registra Entry(id=13, at=1798266967677, audioMs=2016, sim=0.77354753, trusted=true, text=Memorías, que horas?, outcome=Pregunta: Que horas · Whisper, sttMs=14546, answer=null, totalMs=null, endedAtWall=1798266953131)
+INFO pastilla: Anotado, Carlos: tomaste la pastilla de la presion a las 6:41. | Carlos, sí: tomaste la pastilla hoy a las 6:41. | Carlos, sí: tomaste el remedio hoy a las 6:41.
+PASS pastilla_anotada Anotado, Carlos: tomaste la pastilla de la presion a las 6:41.
+PASS pastilla_recordada_con_hora Carlos, sí: tomaste el remedio hoy a las 6:41.
+PASS pastilla_ambigua_no_anota 1
+PASS nombre_por_voz ¡Mucho gusto, Ana María! Desde ahora te llamo así.
+PASS ayuda_pregunta_antes_de_llamar ¿llamo a Laura ahora?
+PASS ayuda_cancelada 
+PASS crisis_ofrece_ayuda_real gracias por contármelo. Lo que sentís es importante y no tenés que pasarlo solo. Te pido que hables ahora con alguien que sabe ayudar: podés llamar gratis al 1 3 5 desde Buenos Aires y el Gran Buenos Aires, o al 0 11, 5 2 7 5, 1 1 3 5 desde todo el país. También está el 0 800, 999, 0 0 9 1, las 24 horas. Si estás en peligro ahora, llamá al 911. ¿Querés que llame a Laura?
+INFO charla=Me encantaría charlar. Para eso necesito internet y tu cuenta de Cloudflare cargada en Ajustes. Mientras tanto, ¿querés que llame a alguien querido?
+PASS charla_responde Me encantaría charlar. Para eso necesito internet y tu cuenta de Cloudflare cargada en Ajustes. Mientras tanto, ¿querés que llame a alguien querido?
+PASS estoy_bien_cancela_aviso Perfecto, no aviso a nadie.
+INFO nombre_mal_escrito=Entendí «Mirda Ledrad»; supongo que es Mirtha Legrand. Mirtha Legrand (actriz y presentadora argentina) tiene 99 años: nació el 23 de febrero de 1927.
+PASS nombre_mal_escrito_se_encuentra Entendí «Mirda Ledrad»; supongo que es Mirtha Legrand. Mirtha Legrand (actriz y presentadora argentina) tiene 99 años: nació el 23 de febrero de 1927.
+INFO recordatorio5=Llamar a mamá due=299s dijo=Listo, te lo recuerdo en 5 minutos: Llamar a mamá. Va a sonar como alarma.
+PASS recordatorio_en_5_minutos 1798267562975
+PASS confirma_en_5_minutos Listo, te lo recuerdo en 5 minutos: Llamar a mamá. Va a sonar como alarma.
+INFO variante «Haceme acordar de llamar a mamá en 5 minutos» → «Llamar a mamá» due=true
+PASS variante_llamar Llamar a mamá 1798267563000
+INFO variante «Poneme un recordatorio para las 6 de sacar la ropa» → «Sacar la ropa» due=true
+PASS variante_sacar_la_ropa Sacar la ropa 1798308000000
+INFO variante «No me dejes olvidar comprar pan mañana a las 8» → «Comprar pan» due=true
+PASS variante_comprar_pan Comprar pan 1798358400000
+INFO variante «Que no me olvide de regar las plantas a las 7» → «Regar las plantas» due=true
+PASS variante_regar Regar las plantas 1798311600000
+INFO variante «Agendá el dentista el lunes a las 10» → «El dentista» due=true
+PASS variante_dentista El dentista 1798452000000
+INFO variante «Tengo que acordarme de llamar a Juan a las 5» → «Llamar a Juan» due=true
+PASS variante_llamar_a_juan Llamar a Juan 1798304400000
+PASS ia_apagada_sin_cloudflare 
+INFO charla_seguida handled=true reply=Hoy es sábado 26 de diciembre de 2026.
+PASS charla_seguida_sin_cuni Hoy es sábado 26 de diciembre de 2026.
+PASS charla_tercera_vuelta Son las 6:41 de la mañana.
+PASS charla_termina_sola 
+PASS recordatorio_en_charla_una_vez rec=true [Regar el potus@1798267897587] t0=1798267297585
+PASS horas_bien_agendadas [21:00, 21:00, 13:00, 18:45]
+INFO hace5=Hace unos 5 minutos dijiste: «Mañana tengo que llevar el auto al taller».
+PASS que_dije_hace_5_minutos Hace unos 5 minutos dijiste: «Mañana tengo que llevar el auto al taller».
+INFO boton: Anotado: tomaste la pastilla a las 6:41. Si me lo estabas preguntando, decime «no». | Sí: tomaste la pastilla hoy a las 6:41. | Son las 6:41 de la mañana.
+PASS boton_anota_pastilla Anotado: tomaste la pastilla a las 6:41. Si me lo estabas preguntando, decime «no».
+PASS boton_pregunta_pastilla Sí: tomaste la pastilla hoy a las 6:41.
+PASS boton_hora Son las 6:41 de la mañana.
+INFO trato: Sí, te escucho. Decime qué necesitás. | ¡Hola! Te escucho. ¿Qué necesitás? | Soy Cuni, tu segundo cerebro. Te recuerdo cosas, como «Cuni,
+PASS me_escuchas Sí, te escucho. Decime qué necesitás.
+PASS hola ¡Hola! Te escucho. ¿Qué necesitás?
+PASS que_podes_hacer Soy Cuni, tu segundo cerebro. Te recuerdo cosas, como «Cuni, recordame mañana a las 9 llamar a Laura», te digo si ya tomaste la pastilla, te cuento qué hablaste con alguien, te digo la hora y el clima, y si querés charlamos un rato. En la app, en Ajustes, tenés la guía completa, y también te la puedo leer.
+PASS pregunta_general_con_de No encontré eso en tu memoria. Para preguntas generales como esa, cargá tu cuenta de Cloudflare en Ajustes y te las respondo.
+INFO pregunta_general=No encontré eso en tu memoria. Para preguntas generales como esa, cargá tu cuenta de Cloudflare en Ajustes y te las respondo.
+PASS pregunta_general_no_queda_muda No encontré eso en tu memoria. Para preguntas generales como esa, cargá tu cuenta de Cloudflare en Ajustes y te las respondo.
+INFO ubicacion_diag activada=true fina=0 aprox=0 proveedores={passive=true, network=true, fused=true, gps=true} ultima={gps=null, network=null, passive=null}
+INFO ubicacion_locator=null
+INFO clima=Mañana en Ciudad Autónoma de Buenos Aires: despejado, máxima 27°, mínima 19°, 2% de probabilidad de lluvia.
+PASS clima_de_manana Mañana en Ciudad Autónoma de Buenos Aires: despejado, máxima 27°, mínima 19°, 2% de probabilidad de lluvia. [null]
+PASS rutina_diaria_creada ActionItemEntity(id=23, episodeId=22, personId=null, description=Tomar la pastilla, dueAt=1798275600000, confidence=ALTA, status=CONFIRMED, calendarEventId=null, owed=BY_ME, createdAt=1798267302167, recurrence=D 09:00)
+PASS ya_lo_hice_antes Todavía no: «tomar la pastilla» te toca todos los días a las 9:00.
+PASS ya_lo_hice_despues Sí: marcaste «tomar la pastilla» como hecho hoy a las 06:41.
+PASS rutina_suena_y_se_reprograma 1798275600000
+INFO cascada[sim/cmd_pasaporte.wav] frase 3456ms sim=0.8860717 owner=true cont=false
+INFO detector[sim/cmd_pasaporte.wav] llega 1798267307023-1798267310479 (anterior termina null)
+INFO detector[sim/cmd_pasaporte.wav] ¿transcribo? hablando_desde=null reloj_audio=1798267312463 ultima_termina=1798267310479
+INFO detector[sim/cmd_pasaporte.wav] transcribo 1 pedazo(s), 3456 ms
+INFO detector[sim/cmd_pasaporte.wav] entendí «Memorías, dejé el pasaporte en el cajón del escritorio.» → Note (14625 ms)
+PASS dato_por_voz_entendido Note(text=Dejé el pasaporte en el cajón del escritorio)
+PASS donde_esta_el_pasaporte Pasaporte: en el cajón del escritorio. Lo dijiste el sábado 26 de diciembre.
+PASS acordate_que Lo más cercano es del sábado 26 de diciembre: [Yo] El de la ferretería se llama Carlos
+INFO ubicacion_diag activada=true fina=0 aprox=0 proveedores={passive=true, network=true, fused=true, gps=true} ultima={gps=null, network=null, passive=null}
+INFO ubicacion_locator=test -34.6037,-58.3816
+PASS estacione_aca Listo, guardé dónde estacionaste. / Estacionaste a las 06:47 (hace 0 minutos). Te dejo el lugar en el mapa.
+PASS que_estaba_diciendo Lo último que dijiste fue: «Te quería contar que mañana voy al banco a renovar la tarjeta».
+INFO mi_dia=Hoy: hablaste con Juan (5 veces, entre las 05:42 y las 06:21), Mamá (06:11 y 06:19). Anotaste: sacar la ropa; sacar la ropa del lava ropas; llamar al plomero; llamar a mamá; llamar a mamá. Marcaste como hecho: tomar la pastilla (06:41); sacar la ropa del lava ropas (06:04).
+PASS que_hice_hoy Hoy: hablaste con Juan (5 veces, entre las 05:42 y las 06:21), Mamá (06:11 y 06:19). Anotaste: sacar la ropa; sacar la ropa del lava ropas; llamar al plomero; llamar a mamá; llamar a mamá. Marcaste como hecho: tomar la pastilla (06:41); sacar la ropa del lava ropas (06:04).
+INFO buen_dia=Buen día. Son las 6:47 de la mañana. Hoy es sábado 26 de diciembre. Hoy: con llovizna, máxima 28°, mínima 18°, 78% de probabilidad de lluvia. Llevá paraguas. Rutinas: tomar la pastilla a las 9:00. Para hoy: Sacar la ropa (sábado 26 de diciembre); Llamar a mamá (sábado 26 de diciembre); Llamar a mamá (sábado 26 de diciembre); Regar el potus (sábado 26 de diciembre); Tomar la pastilla (sábado 26 de diciembre); Llamar a Juan (sábado 26 de diciembre). A las 06:36 ves a Juan. Pendiente con Juan: llamar a Juan.
+PASS buen_dia Buen día. Son las 6:47 de la mañana. Hoy es sábado 26 de diciembre. Hoy: con llovizna, máxima 28°, mínima 18°, 78% de probabilidad de lluvia. Llevá paraguas. Rutinas: tomar la pastilla a las 9:00. Para hoy: Sacar la ropa (sábado 26 de diciembre); Llamar a mamá (sábado 26 de diciembre); Llamar a mamá (sábado 26 de diciembre); Regar el potus (sábado 26 de diciembre); Tomar la pastilla (sábado 26 de diciembre); Llamar a Juan (sábado 26 de diciembre). A las 06:36 ves a Juan. Pendiente con Juan: llamar a Juan.
+PASS tu_dia_notificacion 
+PASS repaso_pregunta [¿Cómo se llama la sobrina de Juan?]
+PASS repaso_espaciado 
+PASS whatsapp_guardado_sin_duplicar [Pedro: Te mando los planos del departamento el lunes, Pedro: 🎤 Audio (0:04), Yo: Genial, gracias]
+PASS otras_apps_ignoradas 
+PASS audio_transcripto_en_su_lugar [Te mando los planos del departamento el lunes, 🎤 Audio (0:04): «llego a las ocho, guardame un plato», Genial, gracias]
+PASS mail_guardado [Laura Gómez] Asunto: Informe trimestral — Hola, te paso el informe. Necesito tu respuesta antes del jueves.
+PASS promesa_por_whatsapp_en_pendientes [[Pedro] Te mando los planos del departamento el lunes]
+INFO que_dijo_pedro=• El sábado 26 de diciembre, Pedro: «Te mando los planos del departamento el lunes»
+PASS que_me_dijo_por_whatsapp • El sábado 26 de diciembre, Pedro: «Te mando los planos del departamento el lunes»
+PASS opus_decodificado 56536
+INFO chat_importado=[Sofía: Hola! Mañana es mi cumpleaños, venís?, Yo: Obvio, llevo una torta, Sofía: 🎤 Audio: «Cola, Diego a las 8, mordame un plato de comida, por favor», Yo: Perfecto]
+PASS chat_exportado_importado_ambos_lados 4
+PASS audio_del_chat_transcripto [Hola! Mañana es mi cumpleaños, venís?, Obvio, llevo una torta, 🎤 Audio: «Cola, Diego a las 8, mordame un plato de comida, por favor», Perfecto]
+PASS mi_dia_incluye_mensajes Hoy: hablaste con Juan (5 veces, entre las 05:42 y las 06:21), Mamá (06:11 y 06:19). Mensajes con: Pedro (WhatsApp), Laura Gómez (mail), Sofía (WhatsApp). Anotaste: sacar la ropa; sacar la ropa del lava ropas; llamar al plomero; llamar a mamá; llamar a mamá. Marcaste como hecho: tomar la pastilla (06:41); sacar la ropa del lava ropas (06:04).
+INFO detector[sim/cuni_solo.wav] llega 1798267700024-1798267700600 (anterior termina null)
+INFO detector[sim/cuni_solo.wav] ¿transcribo? hablando_desde=null reloj_audio=1798267702616 ultima_termina=1798267700600
+INFO detector[sim/cuni_solo.wav] transcribo 1 pedazo(s), 576 ms
+INFO cuni_solo heard=[] log=Entry(id=15, at=1798267714097, audioMs=576, sim=0.0, trusted=false, text=Cuni., outcome=Te escucho: esperando el pedido · Whisper, sttMs=14002, answer=null, totalMs=null, endedAtWall=1798267700094)
+PASS cuni_sola_responde_te_escucho Entry(id=15, at=1798267714097, audioMs=576, sim=0.0, trusted=false, text=Cuni., outcome=Te escucho: esperando el pedido · Whisper, sttMs=14002, answer=null, totalMs=null, endedAtWall=1798267700094)
+INFO cascada[sim/cuni_hora.wav] frase 672ms sim=0.5137488 owner=false cont=false
+INFO detector[sim/cuni_hora.wav] llega 1798267753684-1798267754356 (anterior termina null)
+INFO detector[sim/cuni_hora.wav] ¿transcribo? hablando_desde=null reloj_audio=1798267756084 ultima_termina=1798267754356
+INFO detector[sim/cuni_hora.wav] ¿transcribo? hablando_desde=null reloj_audio=1798267756084 ultima_termina=1798267754356
+INFO detector[sim/cuni_hora.wav] ¿transcribo? hablando_desde=null reloj_audio=1798267756084 ultima_termina=1798267754356
+INFO detector[sim/cuni_hora.wav] ¿transcribo? hablando_desde=null reloj_audio=1798267756084 ultima_termina=1798267754356
+INFO cascada[sim/cuni_hora.wav] frase 1056ms sim=0.67090833 owner=true cont=false
+INFO detector[sim/cuni_hora.wav] llega 1798267754772-1798267755828 (anterior termina 1798267754356)
+INFO detector[sim/cuni_hora.wav] ¿transcribo? hablando_desde=null reloj_audio=1798267757972 ultima_termina=1798267755828
+INFO detector[sim/cuni_hora.wav] transcribo 2 pedazo(s), 2028 ms
+INFO detector[sim/cuni_hora.wav] entendí «Unic, que ahora es?» → Ask (14567 ms)
+INFO cuni_hora heard=[ACT:Ask(question=Que ahora es)] ask=Ask(question=Que ahora es) -> Son las 6:54 de la mañana.
+PASS cuni_que_hora_es_por_voz Son las 6:54 de la mañana.
+INFO cascada[sim/cuni_pastilla.wav] frase 608ms sim=0.30145666 owner=false cont=false
+INFO detector[sim/cuni_pastilla.wav] llega 1798268063976-1798268064584 (anterior termina null)
+INFO detector[sim/cuni_pastilla.wav] ¿transcribo? hablando_desde=null reloj_audio=1798268066120 ultima_termina=1798268064584
+INFO detector[sim/cuni_pastilla.wav] ¿transcribo? hablando_desde=null reloj_audio=1798268066120 ultima_termina=1798268064584
+INFO detector[sim/cuni_pastilla.wav] ¿transcribo? hablando_desde=null reloj_audio=1798268066120 ultima_termina=1798268064584
+INFO cascada[sim/cuni_pastilla.wav] frase 1024ms sim=0.8278532 owner=true cont=false
+INFO detector[sim/cuni_pastilla.wav] llega 1798268064840-1798268065864 (anterior termina 1798268064584)
+INFO detector[sim/cuni_pastilla.wav] ¿transcribo? hablando_desde=null reloj_audio=1798268067848 ultima_termina=1798268065864
+INFO detector[sim/cuni_pastilla.wav] transcribo 2 pedazo(s), 1932 ms
+INFO detector[sim/cuni_pastilla.wav] entendí «Cuni, tome la pastilla.» → Ask (14715 ms)
+INFO cuni_pastilla heard=[ACT:Ask(question=Tome la pastilla)] ask=Ask(question=Tome la pastilla) -> Anotado: tomaste la pastilla a las 6:59. Si me lo estabas preguntando, decime «no».
+PASS cuni_pastilla_por_voz Anotado: tomaste la pastilla a las 6:59. Si me lo estabas preguntando, decime «no».
+PASS boton_no_se_cae 
+INFO memoria_total_pss=283 MB
+PASS memoria_razonable 283 MB
