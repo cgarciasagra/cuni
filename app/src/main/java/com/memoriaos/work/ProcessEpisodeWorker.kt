@@ -304,9 +304,9 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
     private suspend fun sayConfirm(phrase: String): Boolean {
         val g = applicationContext.graph
         if (!g.settings.speakConfirmations) return false
-        if (g.tts.speak(phrase)) return true
+        if (g.tts.speak(phrase)) { com.memoriaos.query.VoiceAssistant.markAnswered(); return true }
         kotlinx.coroutines.delay(1_500)
-        return g.tts.speak(phrase)
+        return g.tts.speak(phrase).also { if (it) com.memoriaos.query.VoiceAssistant.markAnswered() }
     }
 
     /** Feedback inmediato de una nota o un "recordame…": cuándo va a sonar, o que quedó sin hora. */

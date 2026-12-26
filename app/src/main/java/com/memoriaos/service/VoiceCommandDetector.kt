@@ -249,7 +249,8 @@ class VoiceCommandDetector(
         when (cmd) {
             is VoiceCommands.Command.Reminder -> onCommand(cmd.text, at)
             null -> utter(text, at)
-            else -> { onAction(cmd); utter(text, at) }
+            // Ya se ejecutó como orden: sólo queda en "lo último que dijiste" (nunca se procesa dos veces).
+            else -> { onAction(cmd); com.memoriaos.query.VoiceAssistant.noteOwner(text, at) }
         }
     }
 

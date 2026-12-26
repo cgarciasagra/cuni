@@ -35,7 +35,13 @@ class SpanishDateParser(private val zone: ZoneId = ZoneId.systemDefault()) {
     // "en 20 minutos", "en una hora", "en media hora", "dentro de 2 horas": relativo al instante exacto.
     private val reInClock = Regex("""\b(?:en|dentro de) (\d+|${numWords.keys.joinToString("|")}|media|veinte|treinta|cuarenta) (minutos?|horas?)\b""")
     private val reNextWeek = Regex("""\b(la semana que viene|la proxima semana)\b""")
-    private val reTime = Regex("""\ba las? (\d{1,2})(?::(\d{2})| y (media|cuarto))?(?: (?:de la (manana|tarde|noche)|hs|horas))?\b""")
+    private val hourWords = mapOf("una" to 1, "uno" to 1, "dos" to 2, "tres" to 3, "cuatro" to 4, "cinco" to 5, "seis" to 6, "siete" to 7,
+        "ocho" to 8, "nueve" to 9, "diez" to 10, "once" to 11, "doce" to 12)
+    private val minWords = mapOf("media" to 30, "cuarto" to 15, "cinco" to 5, "diez" to 10, "veinte" to 20, "veinticinco" to 25)
+    // "a las 9", "a las nueve", "a la una", "a las 7 y media", "a las 7 menos cuarto", "a las 9 de la noche", "a las 12 del mediodía".
+    private val reTime = Regex("""\ba las? (\d{1,2}|${hourWords.keys.joinToString("|")})(?::(\d{2})| (y|menos) (${minWords.keys.joinToString("|")}))?(?: (?:de la (manana|tarde|noche|madrugada)|del (mediodia)|hs|horas|en punto))?\b""")
+    private val rePm = Regex("""\b(esta noche|esta tarde|a la noche|a la tarde|por la noche|por la tarde|de la noche|de la tarde)\b""")
+    private val reAm = Regex("""\b(a la manana|por la manana|esta manana|de la manana|de la madrugada|temprano)\b""")
     private val reMorningWord = Regex("""\bmanana\b""")
 
     fun parse(sentence: String, referenceMs: Long): DateMention? {
@@ -90,7 +96,12 @@ class SpanishDateParser(private val zone: ZoneId = ZoneId.systemDefault()) {
         }
 
         val timeMatch = reTime.find(s)
-        val time = timeMatch?.let(::parseTime)
+        val pmCtx = rePm.containsMatchIn(s); val amCtx = !pmCtx && reAm.containsMatchIn(s)
+        var time = timeMatch?.let { parseTime(it, pmCtx, amCtx) }
+        // "a las 9" sin decir mañana/noche, hoy, y las 9:00 ya pasaron: las 21:00 si todavía no llegaron.
+        val explicitPeriod = timeMatch != null && (timeMatch.groups[5] != null || timeMatch.groups[6] != null || pmCtx || amCtx)
+        if (time != null && !explicitPeriod && (date == null || date == ref) && time.hour < 12 &&
+            !time.isAfter(refDt.toLocalTime()) && time.plusHours(12).isAfter(refDt.toLocalTime())) time = time.plusHours(12)
         if (date == null && time == null) return null
         if (date == null) {
             // Sólo hora ("a las 5"): hoy si todavía no pasó, si no mañana. Confianza baja.
@@ -106,13 +117,20 @@ class SpanishDateParser(private val zone: ZoneId = ZoneId.systemDefault()) {
             ldt.atZone(zone).toInstant().toEpochMilli(), conf, time != null)
     }
 
-    private fun parseTime(m: MatchResult): LocalTime? {
-        var h = m.groupValues[1].toInt()
-        val min = m.groups[2]?.value?.toInt() ?: when (m.groups[3]?.value) { "media" -> 30; "cuarto" -> 15; else -> 0 }
-        when (m.groups[4]?.value) {
+    /** [pm]/[am]: lo que dice el resto de la frase ("esta noche", "a la mañana"). */
+    private fun parseTime(m: MatchResult, pm: Boolean = false, am: Boolean = false): LocalTime? {
+        var h = m.groupValues[1].let { it.toIntOrNull() ?: hourWords[it] } ?: return null
+        var min = m.groups[2]?.value?.toInt() ?: m.groups[4]?.value?.let { minWords[it] } ?: 0
+        if (m.groups[3]?.value == "menos") { h = if (h == 1) 12 else h - 1; min = 60 - min }   // "las 7 menos cuarto" = 6:45
+        when (m.groups[5]?.value ?: m.groups[6]?.value) {
             "tarde", "noche" -> if (h < 12) h += 12
-            "manana" -> {}
-            null -> if (h in 1..7) h += 12 // [ASSUMPTION] "a las 5" sin contexto = 17:00
+            "mediodia" -> if (h < 6) h += 12
+            "manana", "madrugada" -> if (h == 12) h = 0
+            null -> when {
+                pm -> if (h < 12) h += 12
+                am -> if (h == 12) h = 0
+                h in 1..7 -> h += 12   // [ASSUMPTION] "a las 5" sin contexto = 17:00
+            }
         }
         return if (h in 0..23 && min in 0..59) LocalTime.of(h, min) else null
     }

@@ -26,6 +26,7 @@ object AiBrain {
     private val AR = Locale("es", "AR")
     private val history = ArrayList<Pair<String, String>>()   // (role, text) de la conversación reciente
     @Volatile private var lastTurn = 0L
+    private val recentOrders = ArrayDeque<Pair<Long, String>>()
     /** Hasta cuándo lo próximo que digas sigue la charla sin repetir «Cuni» (la IA lo pide cuando te hace una pregunta). */
     @Volatile var followUntil = 0L
         private set
@@ -52,7 +53,9 @@ object AiBrain {
         val d = parse(raw) ?: Decision(raw.trim(), null, false)
         history += "user" to text.trim()
         var reply = d.say?.trim().orEmpty()
-        if (!d.order.isNullOrBlank()) {
+        val repeated = !d.order.isNullOrBlank() && recentOrders.any { (t, o) -> now - t < 3 * 60_000L && TextNorm.jaccard(o, d.order) >= 0.7 }
+        if (!d.order.isNullOrBlank() && !repeated) {
+            recentOrders.addLast(now to d.order); while (recentOrders.size > 10) recentOrders.removeFirst()
             // La orden la ejecutan las reglas probadas (sin volver a la IA).
             val r = AskRouter.handle(ctx, d.order, allowAi = false)
             reply = when {
@@ -63,7 +66,7 @@ object AiBrain {
             }
         }
         if (reply.isBlank()) reply = "Listo."
-        history += "assistant" to reply
+        history += "assistant" to (if (!d.order.isNullOrBlank()) "$reply (acción ya hecha: ${d.order})" else reply)
         while (history.size > 12) history.removeAt(0)
         followUntil = if (d.keepListening) System.currentTimeMillis() + 15_000 else 0L
         lastProblem = null
@@ -118,7 +121,10 @@ object AiBrain {
         // Día pedido ("¿qué hice ayer?").
         DayDiary.dayOf(text)?.let { day -> runCatching { sb.append("\nRESUMEN DEL DÍA ").append(day).append(": ").append(DayDiary.describe(ctx, day).take(800)).append('\n') } }
         // Pendientes y rutinas.
-        runCatching {
+        // La lista de pendientes va SÓLO si pregunta por ella (si no, la IA la repetía al pedir un recordatorio nuevo).
+        val n = TextNorm.normalize(text)
+        val asksAgenda = Regex("""\b(pendientes?|agenda|que tengo|tengo que hacer|tengo hoy|tengo manana|mis recordatorios|recordatorios|alarmas|rutinas?|ya (lo )?hice|me toca|que me pediste|que te pedi)\b""").containsMatchIn(n)
+        if (asksAgenda) runCatching {
             val open = g.db.actionItems().openList().take(8)
             if (open.isNotEmpty()) {
                 sb.append("\nPENDIENTES Y RECORDATORIOS:\n")
@@ -152,7 +158,9 @@ respondé directamente con lo que sabés, con datos concretos (fechas, edades ap
 Además, Cuni guarda las charlas de la persona: más abajo te paso SÓLO los datos de su vida relacionados con lo que pregunta. Usalos cuando la pregunta
 es sobre SU vida (lo que dijo, hizo, habló con alguien, sus pendientes); si no están, decí con naturalidad que no lo tenés guardado. Nunca inventes recuerdos de su vida.
 Es una charla: tené en cuenta lo que se dijo antes. Si te contesta "sí", "dale", "contame más", seguí con el tema anterior sin preguntar de nuevo.
-Si el pedido es una ACCIÓN, no la hagas vos: devolvela en "orden" como una frase clara en castellano, una de estas:
+Si el pedido es una ACCIÓN, no la hagas vos: devolvela en "orden" como UNA frase clara en castellano, SÓLO la acción de LO QUE DICE AHORA
+(las acciones de antes ya están hechas: nunca las repitas ni las vuelvas a nombrar). En "recordame" copiá el cuándo con sus mismas palabras
+("en 10 minutos", "mañana a las 9", "a las 9 de la noche"), sin convertirlo a otra hora. Una de estas:
 - "recordame <cuándo> <qué>" (ej.: "recordame mañana a las 9 llamar a Laura"; "recordame todos los días a las 8 tomar la pastilla")
 - "tomé <algo>" cuando CUENTA que lo hizo (ej.: "tomé la pastilla"). Si PREGUNTA si lo hizo, respondé vos con los datos.
 - "acordate que <dato>"  - "anotá <nota>"  - "llamá a <nombre>"  - "ayuda"

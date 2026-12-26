@@ -71,7 +71,7 @@ class RuleBasedExtractor(private val dates: SpanishDateParser = SpanishDateParse
                     val isNote = Regex("""^(recordame|recuerdame|recordarme|acordame|anota que|agenda que|agendame|haceme acordar)\b""").containsMatchIn(n)
                     val base = if (isNote && date != null) Phrasing.removePhrase(sentence, date.text)
                         // Lo que quede de "cuándo" no es parte de la tarea ("comprar pan mañana" → "comprar pan").
-                        .replace(Regex("""(?i)\s*\b(pasado mañana|mañana|hoy|esta tarde|esta noche|a la tarde|a la noche|a la mañana|por la tarde|por la noche|por la mañana)\b"""), "")
+                        .replace(Regex("""(?i)\s*\b(pasado mañana|de la mañana|de la tarde|de la noche|del mediodía|del mediodia|mañana|hoy|esta tarde|esta noche|a la tarde|a la noche|a la mañana|por la tarde|por la noche|por la mañana)\b"""), "")
                         .replace(Regex("""(?i)\s*\b(?:a|para)\s+las?\s+\d{1,2}(?::\d{2})?(?:\s*(?:hs|horas|h))?\b"""), "")
                         .replace(Regex("\\s+"), " ").trim() else sentence
                     commitments += ExtractedCommitment(

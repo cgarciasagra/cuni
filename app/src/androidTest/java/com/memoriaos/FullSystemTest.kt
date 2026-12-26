@@ -599,7 +599,29 @@ class FullSystemTest {
         qa("INFO charla_seguida handled=$seguida reply=${com.memoriaos.query.VoiceAssistant.lastReply}")
         check("charla_seguida_sin_cuni", seguida && com.memoriaos.query.VoiceAssistant.lastReply.orEmpty().contains("Hoy es"), com.memoriaos.query.VoiceAssistant.lastReply)
         waited = 0; while (g.tts.isSpeaking && waited < 15_000) { Thread.sleep(200); waited += 200 }
-        Thread.sleep(13_000)
+        // Tercera vuelta (no sólo una repregunta): la charla sigue mientras no haya 15 s de silencio.
+        Thread.sleep(4_000)
+        val tercera = com.memoriaos.query.VoiceAssistant.onUtterance(ctx, "¿Qué hora es?")
+        Thread.sleep(1_500)
+        check("charla_tercera_vuelta", tercera && com.memoriaos.query.VoiceAssistant.lastReply.orEmpty().startsWith("Son las"), com.memoriaos.query.VoiceAssistant.lastReply)
+        waited = 0; while (g.tts.isSpeaking && waited < 15_000) { Thread.sleep(200); waited += 200 }
+        // Un recordatorio dentro de la charla, sin «Cuni»: se agenda UNA vez, a la hora dicha, sin repetir los anteriores.
+        val antes = g.db.actionItems().openList().size
+        val t0 = System.currentTimeMillis()
+        val rec = com.memoriaos.query.VoiceAssistant.onUtterance(ctx, "Recordame en 10 minutos regar las plantas")
+        var plantas = emptyList<com.memoriaos.data.ActionItemEntity>()
+        for (i in 0 until 60) { plantas = g.db.actionItems().openList().filter { it.description.contains("regar", true) }; if (plantas.isNotEmpty()) break; Thread.sleep(500) }
+        val dueOk = plantas.singleOrNull()?.dueAt?.let { kotlin.math.abs(it - (t0 + 10 * 60_000L)) < 90_000L } == true
+        check("recordatorio_en_charla_una_vez", rec && plantas.size == 1 && dueOk && g.db.actionItems().openList().size == antes + 1,
+            plantas.map { it.description + "@" + it.dueAt })
+        waited = 0; while (g.tts.isSpeaking && waited < 20_000) { Thread.sleep(200); waited += 200 }
+        // Hora con "de la noche" y palabras: bien agendada.
+        val pz = com.memoriaos.nlp.SpanishDateParser()
+        val ref = java.time.ZonedDateTime.now().withHour(0).withMinute(20).toInstant().toEpochMilli()
+        fun hh(t: String) = pz.parse(t, ref)?.epochMs?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalTime().toString() }
+        val horas = listOf(hh("recordame esta noche a las 9 llamar"), hh("recordame a las nueve de la noche"), hh("recordame a la una de la tarde"), hh("recordame a las 7 menos cuarto"))
+        check("horas_bien_agendadas", horas == listOf("21:00", "21:00", "13:00", "18:45"), horas)
+        Thread.sleep(16_000)
         check("charla_termina_sola", !com.memoriaos.query.VoiceAssistant.inConversation(ctx))
         // "¿Qué dije hace 5 minutos?"
         com.memoriaos.query.VoiceAssistant.noteOwner("Mañana tengo que llevar el auto al taller", System.currentTimeMillis() - 5 * 60_000L)

@@ -157,6 +157,25 @@ object VoiceAssistant {
 
     suspend fun ask(ctx: Context, question: String) {
         val g = ctx.graph
+        // Una orden dicha en la charla sin «Cuni» ("recordame en 10 minutos…") la ejecutan las reglas del teléfono,
+        // una sola vez y con la hora exacta que dijiste (no la reinterpreta la IA).
+        when (val cmd = com.memoriaos.nlp.VoiceCommands.parse("Cuni, ${question.trim()}", true)) {
+            is com.memoriaos.nlp.VoiceCommands.Command.Reminder, is com.memoriaos.nlp.VoiceCommands.Command.Note -> {
+                val t = (cmd as? com.memoriaos.nlp.VoiceCommands.Command.Reminder)?.text ?: (cmd as com.memoriaos.nlp.VoiceCommands.Command.Note).text
+                lastReply = "Anotado: $t"; markAnswered()
+                AiBrain.remember(question, "Listo, quedó anotado.")
+                val id = g.episodes.createQuickNote(t)
+                ProcessEpisodeWorker.enqueueNow(ctx, id)   // dice "Listo, te lo recuerdo…" en unos segundos
+                return
+            }
+            is com.memoriaos.nlp.VoiceCommands.Command.Message, is com.memoriaos.nlp.VoiceCommands.Command.StartPerson,
+            is com.memoriaos.nlp.VoiceCommands.Command.StopPerson, com.memoriaos.nlp.VoiceCommands.Command.Parked -> {
+                val r = AskRouter.handle(ctx, "Cuni, ${question.trim()}", allowAi = false)
+                if (r.speak || r.text.isNotBlank()) reply(ctx, r.text)
+                return
+            }
+            else -> {}
+        }
         // Si tarda (internet), se avisa enseguida para que no quedes esperando en silencio; y nunca más de 25 s.
         val waitCue = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
             kotlinx.coroutines.delay(4_000)
@@ -207,7 +226,7 @@ object VoiceAssistant {
             com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { reply(ctx, it) }; return true
         }
         // La IA te hizo una pregunta: tu respuesta sigue la charla sin repetir «Cuni».
-        if ((System.currentTimeMillis() < AiBrain.followUntil || inConversation(ctx)) && text.trim().length >= 2) { ask(ctx, text); return true }
+        if ((spokenAt < AiBrain.followUntil || inConversation(ctx, spokenAt)) && text.trim().length >= 2) { ask(ctx, text); return true }
         if (com.memoriaos.work.Companion.active) {
             com.memoriaos.work.Companion.reply(ctx, text)?.let { reply(ctx, it); return true }
         }
@@ -236,15 +255,22 @@ object VoiceAssistant {
         }
     }
 
-    /** Charla seguida (como el asistente de Google): después de cada respuesta, 12 s para seguir sin decir «Cuni». */
+    /**
+     * Charla seguida (como el asistente de Google): después de CADA respuesta hay 15 s para seguir hablando sin decir «Cuni».
+     * Se cuenta desde que Cuni terminó de hablar hasta que EMPEZASTE a decir lo siguiente (no hasta que se transcribió),
+     * así un teléfono lento no corta la charla. Si pasan 15 s callado, la charla termina sola.
+     */
+    const val CHAT_WINDOW_MS = 15_000L
     @Volatile private var answeredAt = 0L
-    fun inConversation(ctx: Context): Boolean {
+    fun inConversation(ctx: Context, spokenAt: Long = System.currentTimeMillis()): Boolean {
         if (answeredAt == 0L) return false
         val g = ctx.graph
-        if (g.tts.isSpeaking) return false
+        if (g.tts.isSpeaking && spokenAt >= System.currentTimeMillis() - 500) return false
         val end = maxOf(g.tts.lastFinishedWall, answeredAt)
-        return System.currentTimeMillis() - end < 12_000
+        return spokenAt - end < CHAT_WINDOW_MS && spokenAt > answeredAt - 2_000
     }
+    /** Cuni acaba de decir algo (también la confirmación de un recordatorio): la charla sigue abierta. */
+    fun markAnswered() { answeredAt = System.currentTimeMillis() }
 
     private fun reply(ctx: Context, text: String) {
         lastReply = text
