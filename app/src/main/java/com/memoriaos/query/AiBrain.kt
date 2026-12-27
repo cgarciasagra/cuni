@@ -42,14 +42,22 @@ object AiBrain {
 
     data class Decision(val say: String?, val order: String?, val keepListening: Boolean)
 
-    /** null = la IA no pudo (cupo agotado, error): se usan las reglas del teléfono. */
-    suspend fun handle(ctx: Context, text: String): String? {
+    /** Sólo pregunta (no ejecuta nada ni toca la charla): se puede adelantar mientras se consulta Wikipedia. */
+    suspend fun think(ctx: Context, text: String): String? {
+        val before = if (System.currentTimeMillis() - lastTurn > 4 * 60_000L) emptyList() else ArrayList(history)
+        val turns = before + ("user" to "${buildContext(ctx, text)}\n\nLO QUE DICE AHORA: ${text.trim()}")
+        return GeneralAnswer.chat(ctx, systemPrompt(ctx), turns, 260)
+    }
+
+    /**
+     * null = la IA no pudo (cupo agotado, error): se usan las reglas del teléfono.
+     * [ahead]: respuesta que ya se venía pidiendo con [think].
+     */
+    suspend fun handle(ctx: Context, text: String, ahead: kotlinx.coroutines.Deferred<String?>? = null): String? {
         val now = System.currentTimeMillis()
         if (now - lastTurn > 4 * 60_000L) history.clear()
         lastTurn = now
-        val context = buildContext(ctx, text)
-        val turns = ArrayList(history) + ("user" to "$context\n\nLO QUE DICE AHORA: ${text.trim()}")
-        val raw = GeneralAnswer.chat(ctx, systemPrompt(ctx), turns, 260) ?: run { lastProblem = "sin respuesta de la IA"; return null }
+        val raw = (if (ahead != null) ahead.await() else think(ctx, text)) ?: run { lastProblem = "sin respuesta de la IA"; return null }
         val d = parse(raw) ?: Decision(raw.trim(), null, false)
         history += "user" to text.trim()
         var reply = d.say?.trim().orEmpty()

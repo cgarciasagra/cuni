@@ -47,6 +47,19 @@ object Clock {
         return "Son las %d:%02d %s.".format(hh, m, part).replace("Son las 1:", "Es la 1:")
     }
 
+    /**
+     * Respuesta inmediata, sin internet: sólo si la frase ENTERA pregunta la hora, la fecha o cuánto falta.
+     * "¿Qué día es el cumpleaños de mamá?" no entra: eso lo contesta la IA con tu memoria.
+     */
+    fun fast(text: String): String? {
+        val n = norm(text).replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+        val rest = listOf(reTime, reDate, reUntil).fold(n) { acc, r -> r.replace(acc, " ") }
+        if (rest == n) return null
+        val filler = setOf("hola", "che", "cuni", "por", "favor", "me", "decis", "decime", "sabes", "hoy", "ahora", "y", "es", "gracias", "hs")
+        if (rest.split(' ').any { it.isNotBlank() && it !in filler }) return null
+        return answer(text)
+    }
+
     fun answer(text: String, today: LocalDate = LocalDate.now(zone())): String? {
         val n = norm(text)
         reUntil.find(n)?.let { m ->

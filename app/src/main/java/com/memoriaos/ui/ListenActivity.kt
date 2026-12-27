@@ -46,6 +46,7 @@ import androidx.core.content.ContextCompat
 import com.memoriaos.graph
 import kotlin.concurrent.thread
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import com.memoriaos.ui.theme.MemorianTheme
 import com.memoriaos.service.MemoryForegroundService
@@ -178,17 +179,20 @@ class ListenActivity : ComponentActivity() {
     private suspend fun transcribe(pcm: FloatArray): String? {
         val g = graph
         val audio = com.memoriaos.service.VoiceCommandDetector.normalizeGain(pcm)
+        // Google (en el teléfono) y Cloudflare a la vez: si la nube no llega en 3,5 s, vale lo que entendió Google.
+        val google = lifecycleScope.async { runCatching { com.memoriaos.stt.GoogleStt.transcribe(this@ListenActivity, audio) }.getOrNull() }
+        com.memoriaos.query.Gemini.warm(this)
         val online = com.memoriaos.stt.SttFactory.online(this)
         if (online && g.settings.cloudflareAccountId.isNotBlank()) {
             g.secrets.get(com.memoriaos.stt.SttFactory.TOKEN_KEY)?.let { token ->
                 runCatching {
-                    kotlinx.coroutines.withTimeoutOrNull(9_000) {
+                    kotlinx.coroutines.withTimeoutOrNull(if (com.memoriaos.stt.GoogleStt.usable()) 3_500 else 9_000) {
                         com.memoriaos.stt.CloudflareStt(g.settings.cloudflareAccountId, token, com.memoriaos.service.VoiceCommandDetector.CLOUD_PROMPT, 9_000).transcribe(audio)
                     }
-                }.getOrNull()?.trim()?.takeIf { it.isNotBlank() && !com.memoriaos.nlp.VoiceCommands.looksLikePromptEcho(it) }?.let { return it }
+                }.getOrNull()?.trim()?.takeIf { it.isNotBlank() && !com.memoriaos.nlp.VoiceCommands.looksLikePromptEcho(it) }?.let { google.cancel(); return it }
             }
         }
-        com.memoriaos.stt.GoogleStt.transcribe(this, audio)?.let { return it }
+        google.await()?.let { return it }
         return runCatching {
             com.memoriaos.stt.SttFactory.create(this, g.profile, g.models, g.settings, g.secrets)?.transcribe(audio)?.trim()
         }.getOrNull()?.takeIf { it.isNotBlank() }

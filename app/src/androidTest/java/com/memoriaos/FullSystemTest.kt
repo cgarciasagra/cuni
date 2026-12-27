@@ -943,6 +943,43 @@ class FullSystemTest {
         a.save(g.models.ownerAnchor)
     }
 
+    // ───────── 21f. Respuestas rápidas: reconoce mientras espera que termines, y la hora sin internet ─────────
+    @Test fun t21f_respuestas_rapidas() = runBlocking {
+        val clock = com.memoriaos.query.Clock
+        check("hora_al_instante", clock.fast("¿Qué hora es?") != null && clock.fast("¿qué día es el cumpleaños de mamá?") == null)
+        check("hora_sin_ia", com.memoriaos.query.Assistant.answer(ctx, "¿qué hora es?").spokenText.contains(":") && com.memoriaos.query.Assistant.source == "el teléfono")
+        val G = com.memoriaos.stt.GoogleStt
+        check("espera_segun_la_frase", G.timeoutFor(3 * 16_000) == 4_300L && G.timeoutFor(15 * 16_000) == 8_000L)
+
+        com.memoriaos.service.CommandLog.clear()
+        val acts = java.util.Collections.synchronizedList(mutableListOf<com.memoriaos.nlp.VoiceCommands.Command>())
+        val asked = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val d = VoiceCommandDetector(ctx, onCommand = { _, _ -> }, onAction = { acts += it })
+        val t0 = System.currentTimeMillis()
+        d.audioClock = { System.currentTimeMillis() - t0 }
+        // Reconocedor simulado: tarda 0,7 s y sólo entiende la pregunta si le llega la frase completa.
+        d.fakeGoogle = { pcm -> asked += pcm.size; kotlinx.coroutines.delay(700); if (pcm.size > 40_000) "Cuni, ¿qué hora es?" else "Cuni" }
+        fun piece(ms: Int): Long {
+            val end = System.currentTimeMillis() - t0 - 320
+            d.offer(com.memoriaos.audio.SpeechSegment(end - ms, end, FloatArray(ms * 16) { 0.3f }, 0f, 0.9f, 0.8f, true, 0.1f))
+            return end
+        }
+        piece(2_600)
+        kotlinx.coroutines.delay(4_000)
+        val one = com.memoriaos.service.CommandLog.entries.value.firstOrNull()
+        check("reconoce_mientras_espera", acts.size == 1 && asked.size == 1 && one != null && one.sttMs < 650 && one.waitMs in 700..1_800, "stt=${one?.sttMs} espera=${one?.waitMs} pedidos=$asked")
+        // Con una pausa en el medio ("Cuni, … ¿qué hora es?") se descarta el adelanto y vale la frase completa.
+        acts.clear(); asked.clear(); com.memoriaos.service.CommandLog.clear()
+        piece(700)
+        kotlinx.coroutines.delay(450)
+        val end = System.currentTimeMillis() - t0 - 100
+        d.offer(com.memoriaos.audio.SpeechSegment(end - 100, end, FloatArray(2_000 * 16) { 0.3f }, 0f, 0.9f, 0.8f, true, 0.1f))
+        kotlinx.coroutines.delay(4_500)
+        check("pausa_en_el_medio_no_corta", acts.size == 1 && com.memoriaos.service.CommandLog.entries.value.size == 1, "${acts.size} pedidos=$asked ${com.memoriaos.service.CommandLog.entries.value.map { it.text }}")
+        d.close()
+        com.memoriaos.service.CommandLog.clear()
+    }
+
     @Test fun t22_rendimiento() {
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         qa("INFO memoria_total_pss=${mi.totalPss / 1024} MB")

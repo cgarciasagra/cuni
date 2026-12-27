@@ -1,6 +1,7 @@
 package com.memoriaos.query
 
 import android.content.Context
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import com.memoriaos.graph
 import com.memoriaos.nlp.TextNorm
@@ -14,21 +15,39 @@ import com.memoriaos.work.ProcessEpisodeWorker
  *  - cultura general ("¿qué edad tiene…?", "¿quién es…?") va a Wikidata/Wikipedia, si está permitido.
  */
 object Assistant {
+    /** Quién contestó lo último (se muestra en «Lo que escuché»). */
+    @Volatile var source = PHONE; private set
+    const val PHONE = "el teléfono"
+    private const val WIKI_WAIT_MS = 4_000L
+
     suspend fun answer(ctx: Context, text: String, allowAi: Boolean = true): QueryResult {
         val g = ctx.graph
+        if (allowAi) source = PHONE
         // Seguridad primero, siempre en el teléfono (sin internet también): crisis, "ayuda", "llamá a…", "estoy bien".
         if (com.memoriaos.work.Companion.isCrisis(text)) { com.memoriaos.work.Companion.begin(ctx, text); return QueryResult.Text(com.memoriaos.work.Companion.crisisReply(ctx)) }
         com.memoriaos.work.CallHelper.parse(text)?.let { return QueryResult.Text(com.memoriaos.work.CallHelper.ask(ctx, it)) }
         if (com.memoriaos.work.FamilyAlert.isOk(text)) com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { return QueryResult.Text(it) }
+        // La hora y la fecha las sabe el teléfono: al instante y también sin internet.
+        Clock.fast(text)?.let { AiBrain.remember(text, it); return QueryResult.Text(it) }
         // El cerebro de IA (como el asistente de Google). Sin internet: se avisa, no se responde a medias.
         if (allowAi && AiBrain.configured(ctx)) {
             if (!SttFactory.online(ctx)) return QueryResult.Text(AiBrain.OFFLINE)
+            var aiTried = false
             // Datos que cambian o que hay que dar exactos (edad, nacimiento, quién es): primero Wikipedia, que está al día.
             if (g.settings.webAnswers) WebKnowledge.parse(text)?.let { web ->
-                val w = runCatching { WebKnowledge.answer(web) }.getOrNull()
-                if (w != null && !w.startsWith("Entendí") && !w.startsWith("No ")) { AiBrain.remember(text, w); return QueryResult.Text(w) }
+                // Wikipedia y la IA a la vez: si Wikipedia no lo tiene (o tarda), la respuesta de la IA ya viene en camino.
+                val bg = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+                val ai = bg.async { runCatching { AiBrain.think(ctx, text) }.getOrNull() }
+                val wiki = bg.async { runCatching { WebKnowledge.answer(web) }.getOrNull() }
+                val w = kotlinx.coroutines.withTimeoutOrNull(WIKI_WAIT_MS) { wiki.await() }
+                if (w != null && !w.startsWith("Entendí") && !w.startsWith("No ")) {
+                    ai.cancel(); AiBrain.remember(text, w); source = "Wikipedia"; return QueryResult.Text(w)
+                }
+                wiki.cancel()
+                AiBrain.handle(ctx, text, ai)?.let { source = GeneralAnswer.lastEngine; return QueryResult.Text(it) }
+                aiTried = true
             }
-            AiBrain.handle(ctx, text)?.let { return QueryResult.Text(it) }
+            if (!aiTried) AiBrain.handle(ctx, text)?.let { source = GeneralAnswer.lastEngine; return QueryResult.Text(it) }
             // Si la IA no respondió (cupo del día agotado, error), siguen las reglas del teléfono; si ellas tampoco
             // saben, se avisa que se terminó el cupo (no "no tengo nada guardado").
         }
@@ -291,7 +310,7 @@ object VoiceAssistant {
     private fun reply(ctx: Context, text: String) {
         lastReply = text
         answeredAt = System.currentTimeMillis()
-        com.memoriaos.service.CommandLog.answered(text)
+        com.memoriaos.service.CommandLog.answered(text, Assistant.source)
         val g = ctx.graph
         // Se contesta en voz alta; la notificación queda sólo si no se pudo hablar (o si es larga para leerla con calma).
         val spoken = g.tts.speak(text)

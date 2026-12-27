@@ -14,6 +14,7 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
@@ -41,6 +42,19 @@ object GoogleStt {
     private val preferred = listOf("es-AR", "es-419", "es-US", "es-MX", "es-ES", "es")
     /** Palabras que el reconocedor tiene que favorecer (Android 13+). */
     private val bias = arrayListOf("Cuni", "Kuni", "recordame", "acordate", "WhatsApp", "pastilla", "remedio", "charlemos")
+
+    // ── Salud: si el reconocedor se cuelga, no se lo espera cada vez. ──
+    private val busy = kotlinx.coroutines.sync.Mutex()
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    @Volatile private var timeouts = 0
+    @Volatile private var restUntil = 0L
+    @Volatile private var signalsReady = false
+    @Volatile private var notReady = 0
+    /** ¿Conviene usarlo ahora? */
+    fun usable() = state == State.READY && System.currentTimeMillis() >= restUntil
+
+    /** Cuánto se lo espera según lo que dura la frase: 3 s de audio → 4,3 s (antes, siempre 7). */
+    fun timeoutFor(samples: Int): Long = (2_500 + samples / 16L * 6 / 10).coerceAtMost(8_000)
 
     fun supported() = Build.VERSION.SDK_INT >= 33
 
@@ -92,14 +106,25 @@ object GoogleStt {
     }
 
     /** Texto de la frase, o null si no se pudo (y entonces se usa Whisper). */
-    suspend fun transcribe(ctx: Context, pcm16k: FloatArray, timeoutMs: Long = 7_000): String? {
-        if (prepare(ctx) != State.READY) return null
+    suspend fun transcribe(ctx: Context, pcm16k: FloatArray, timeoutMs: Long = timeoutFor(pcm16k.size)): String? {
+        if (prepare(ctx) != State.READY || !usable()) return null
         val lang = language ?: return null
-        return withTimeoutOrNull(timeoutMs) {
+        // De a una: dos reconocimientos a la vez se rechazan entre sí.
+        return busy.withLock {
+            var answered = false
+            val text = withTimeoutOrNull(timeoutMs) { recognize(ctx, pcm16k, lang).also { answered = true } }
+            if (answered) timeouts = 0
+            else if (++timeouts >= 2) { timeouts = 0; restUntil = System.currentTimeMillis() + 10 * 60_000L; lastError = "no contesta: descansa 10 minutos" }
+            text
+        }
+    }
+
+    private suspend fun recognize(ctx: Context, pcm16k: FloatArray, lang: String): String? =
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine<String?> { cont ->
                     val pipe = ParcelFileDescriptor.createPipe()
                     val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+                    var ready = false
                     fun finish(text: String?) {
                         runCatching { r.destroy() }
                         runCatching { pipe[0].close() }
@@ -123,7 +148,7 @@ object GoogleStt {
                             if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) state = State.NEEDS_DOWNLOAD
                             finish(null)
                         }
-                        override fun onReadyForSpeech(params: Bundle?) {}
+                        override fun onReadyForSpeech(params: Bundle?) { ready = true; signalsReady = true; notReady = 0 }
                         override fun onBeginningOfSpeech() {}
                         override fun onRmsChanged(rmsdB: Float) {}
                         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -156,9 +181,14 @@ object GoogleStt {
                             runCatching { out.write(bb.array()) }.onFailure { Log.w(TAG, "feed: ${it.message}") }
                         }
                     }
-                    cont.invokeOnCancellation { runCatching { r.destroy() } }
+                    // Si este teléfono avisa cuándo está listo y esta vez no lo hizo en 2 s, está colgado: sigue Whisper.
+                    main.postDelayed({ if (!ready && signalsReady && cont.isActive) {
+                        lastError = "no arrancó"
+                        if (++notReady >= 2) { notReady = 0; restUntil = System.currentTimeMillis() + 10 * 60_000L }
+                        finish(null)
+                    } }, 2_000)
+                    // Se cierra siempre en el hilo principal (si no, quedaba abierto y trababa al siguiente).
+                    cont.invokeOnCancellation { main.post { runCatching { r.destroy() }; runCatching { pipe[0].close() } } }
                 }
             }
-        }
-    }
 }

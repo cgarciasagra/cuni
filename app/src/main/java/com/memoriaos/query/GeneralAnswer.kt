@@ -47,10 +47,12 @@ object GeneralAnswer {
             "Vuelve a funcionar a las ${back.hour} hs. Mientras tanto te sigo anotando recordatorios y contestando lo de tu memoria."
     }
 
+    @Volatile var lastEngine = "la IA"; private set
+
     /** Pregunta a la IA: primero Gemini (si cargaste la clave), si no responde, Cloudflare. */
     private suspend fun generate(ctx: Context, system: String, turns: List<Pair<String, String>>, maxTokens: Int): String? {
-        if (Gemini.ready(ctx)) Gemini.generate(ctx, system, turns, maxTokens)?.let { return it }
-        if (cloudflareReady(ctx) && !cloudflareOutOfQuota()) return cloudflare(ctx, system, turns, maxTokens)
+        if (Gemini.ready(ctx)) Gemini.generate(ctx, system, turns, maxTokens)?.let { lastEngine = "Gemini"; return it }
+        if (cloudflareReady(ctx) && !cloudflareOutOfQuota()) return cloudflare(ctx, system, turns, maxTokens)?.also { lastEngine = "Cloudflare" }
         return null
     }
 
@@ -109,9 +111,30 @@ object Gemini {
         core.ask { model, light -> call(key, model, GeminiCore.requestBody(model, system, turns, maxTokens, light)) }
     }
 
+    @Volatile private var lastUse = 0L
+
+    /**
+     * Abre la conexión con Google mientras todavía estás hablando (no manda nada tuyo, ni la clave): cuando llega la
+     * pregunta ya está lista. Como mucho una vez cada 4 minutos.
+     */
+    fun warm(ctx: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastUse < 4 * 60_000L || !ctx.graph.settings.aiBrain || !ready(ctx) || !SttFactory.online(ctx)) return
+        lastUse = now
+        kotlin.concurrent.thread(name = "gemini-warm", isDaemon = true) {
+            runCatching {
+                val c = URL("https://generativelanguage.googleapis.com/").openConnection() as HttpURLConnection
+                c.connectTimeout = 5_000; c.readTimeout = 5_000
+                // Leer hasta el final (sin disconnect) deja la conexión abierta para la próxima.
+                (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes() }
+            }
+        }
+    }
+
     private fun call(key: String, model: String, body: String): GeminiCore.Res = runCatching {
+        lastUse = System.currentTimeMillis()
         val c = (URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"; connectTimeout = 6_000; readTimeout = 12_000; doOutput = true
+            requestMethod = "POST"; connectTimeout = 5_000; readTimeout = 9_000; doOutput = true
             setRequestProperty("x-goog-api-key", key); setRequestProperty("Content-Type", "application/json")
         }
         try {
@@ -122,6 +145,6 @@ object Gemini {
             val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             val text = buildString { for (i in 0 until (parts?.length() ?: 0)) parts!!.getJSONObject(i).takeIf { !it.optBoolean("thought") }?.let { append(it.optString("text")) } }.trim()
             GeminiCore.Res(code, text.takeIf { it.isNotBlank() })
-        } finally { c.disconnect() }
+        } catch (e: Exception) { c.disconnect(); throw e }
     }.getOrElse { GeminiCore.Res(-1, null, it.message.orEmpty()) }
 }

@@ -23,6 +23,10 @@ object CommandLog {
         /** Desde que terminaste de hablar hasta la respuesta. */
         val totalMs: Long? = null,
         val endedAtWall: Long = 0L,
+        /** Espera para saber que terminaste de hablar. */
+        val waitMs: Long = 0L,
+        /** Quién contestó: el teléfono, Wikipedia, Gemini o Cloudflare. */
+        val source: String? = null,
     )
 
     private const val KEEP_MS = 30 * 60_000L
@@ -38,13 +42,13 @@ object CommandLog {
     }
 
     /** La respuesta a la última pregunta (de los últimos 2 minutos). */
-    @Synchronized fun answered(text: String) {
+    @Synchronized fun answered(text: String, source: String? = null) {
         val now = System.currentTimeMillis()
         val list = _entries.value
         val i = list.indexOfFirst { it.answer == null && it.outcome.startsWith("Pregunta") && now - it.at < 120_000 }
         if (i < 0) return
         val e = list[i]
-        _entries.value = list.toMutableList().also { it[i] = e.copy(answer = text, totalMs = now - e.endedAtWall) }
+        _entries.value = list.toMutableList().also { it[i] = e.copy(answer = text, totalMs = now - e.endedAtWall, source = source) }
     }
 
     @Synchronized fun clear() { _entries.value = emptyList() }

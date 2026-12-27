@@ -532,11 +532,11 @@ internal fun MainActivity.SettingsScreen() {
             }
             Spacer(Modifier.height(8.dp))
             var brain by remember { mutableStateOf(s.aiBrain) }
-            val cfOk = s.cloudflareAccountId.isNotBlank() && graph.secrets.has(com.memoriaos.stt.SttFactory.TOKEN_KEY)
+            val cfOk = com.memoriaos.query.GeneralAnswer.cloudflareReady(this@SettingsScreen) || com.memoriaos.query.Gemini.ready(this@SettingsScreen)
             MCard(padding = 0.dp) {
                 SettingRow("Cerebro de IA (como el asistente de Google)",
-                    if (!cfOk) "Falta cargar tu cuenta de Cloudflare (más abajo, en Transcripción). Sin eso Cuni sólo entiende frases fijas."
-                    else "Entiende cualquier pedido dicho a tu manera y responde con tus charlas. Viajan a Cloudflare sólo tu frase y los fragmentos relacionados. Sin internet, te avisa.",
+                    if (!cfOk) "Falta cargar tu clave de Gemini (en Inteligencia artificial) o tu cuenta de Cloudflare. Sin eso Cuni sólo entiende frases fijas."
+                    else "Entiende cualquier pedido dicho a tu manera y responde con tus charlas. Viajan a Gemini o a Cloudflare sólo tu frase y los fragmentos relacionados. Sin internet, te avisa.",
                     res = R.drawable.ic_shield, trailing = { Switch(brain && cfOk, { brain = it; s.aiBrain = it }, enabled = cfOk) })
             }
             Spacer(Modifier.height(8.dp))
@@ -566,7 +566,9 @@ internal fun MainActivity.SettingsScreen() {
                     Text(e.outcome, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     e.answer?.let { Text("Respondí: $it", style = MaterialTheme.typography.bodySmall) }
                     val secs = { ms: Long -> "%.1f s".format(java.util.Locale("es", "AR"), ms / 1000.0) }
-                    Text("Entendido en ${secs(e.sttMs)}" + (e.totalMs?.let { " · respuesta en ${secs(it)}" } ?: "") +
+                    e.totalMs?.let { t -> Text("Tardé ${secs(e.waitMs + t)} en total", style = MaterialTheme.typography.titleSmall) }
+                    Text("Esperé que termines: ${secs(e.waitMs)} · te entendí en ${secs(e.sttMs)}" +
+                        (e.totalMs?.let { " · busqué la respuesta en ${secs((it - e.sttMs).coerceAtLeast(0))}" + (e.source?.let { x -> " (con $x)" } ?: "") } ?: "") +
                         " · voz ${(e.sim * 100).toInt()}%" + (if (e.trusted) " (tuya)" else " (dudosa)"),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

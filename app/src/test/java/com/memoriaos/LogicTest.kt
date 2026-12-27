@@ -183,6 +183,9 @@ class LogicTest {
     @Test fun dailyHelpers() {
         assertTrue(com.memoriaos.query.Clock.answer("qué hora es")!!.contains(":"))
         assertTrue(com.memoriaos.query.Clock.answer("que horas")!!.contains(":"))
+        // Al instante, sólo si la frase entera pregunta eso.
+        for (q in listOf("¿Qué hora es?", "che, ¿me decís la hora por favor?", "qué día es hoy", "¿cuánto falta para Navidad?")) assertTrue(q, com.memoriaos.query.Clock.fast(q) != null)
+        for (q in listOf("¿qué día es el cumpleaños de mamá?", "a qué hora es la reunión", "qué hora es en Japón", "contame un cuento")) assertNull(q, com.memoriaos.query.Clock.fast(q))
         assertNull(com.memoriaos.query.Clock.answer("a qué hora es la reunión con Juan"))
         assertEquals("Faltan 4 días para navidad (viernes 25 de diciembre de 2026).",
             com.memoriaos.query.Clock.answer("cuánto falta para Navidad", java.time.LocalDate.of(2026, 12, 21)))
