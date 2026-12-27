@@ -407,7 +407,7 @@ class MainActivity : ComponentActivity() {
             Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }.timeInMillis
         }
         val today = kept.count { it.startedAt >= startOfDay && it.sourceType != com.memoriaos.data.SourceType.MESSAGES.name }
-        val filtered = ui.stats?.let { it.droppedMusic + it.droppedLoudspeaker + it.droppedNoOwner } ?: 0
+        val filtered = ui.stats?.let { it.droppedMusic + it.droppedLoudspeaker + it.droppedNoOwner + it.droppedTv + it.droppedPhone } ?: 0
 
         LazyColumn(contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {

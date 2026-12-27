@@ -9,7 +9,8 @@ import com.memoriaos.service.CaptureState
  *         ─► Capa 3 parlante ─► reglas de conversación (dueño presente) ─► EpisodeSink (WAV en disco)
  *   Capa 4 (relevancia semántica KEEP/DISCARD) corre después, en ProcessEpisodeWorker, sobre el transcript.
  *
- * Regla central anti-TV: una voz ajena sólo se guarda si el DUEÑO habló dentro de los últimos 60 s.
+ * Regla central anti-TV: una voz ajena sólo se guarda si el DUEÑO habló hace poco y TvGuard no la reconoce como algo
+ * prendido de fondo. Lo que reproduce este mismo celular por el parlante no se guarda.
  * Si estás callado y la TV habla, nada toca el disco.
  */
 data class PipelineConfig(
@@ -51,6 +52,9 @@ class SpeechSegment(
     val durationMs get() = endMs - startMs
     /** Para órdenes: tu voz segura o la continuación de tu frase. Si es false, sólo vale con la palabra «Cuni». */
     @Volatile var trusted: Boolean = isOwner
+    internal var voice: TvGuard.Voice? = null
+    /** Decisión de TvGuard al llegar (null = todavía no habías hablado: se decide al abrir la charla). */
+    internal var allowed: Boolean? = null
 }
 
 interface EpisodeSink {
@@ -66,18 +70,23 @@ class PipelineStats {
     @Volatile var droppedMusic = 0
     @Volatile var droppedLoudspeaker = 0
     @Volatile var droppedNoOwner = 0
+    @Volatile var droppedTv = 0
+    @Volatile var droppedPhone = 0
+    @Volatile var tvOn = false
     @Volatile var droppedOwnerOnly = 0
     @Volatile var droppedBudget = 0
     @Volatile var keptSegments = 0
     @Volatile var episodes = 0
     @Volatile var lastOwnerSim = 0f
+    @Volatile var ownerThreshold = 0f
 }
 
 class AudioFilterPipeline(
     private val vad: SileroVad,
     private val music: MusicClassifier,
     private val embedder: SpeakerEmbedder,
-    private val anchor: OwnerVoiceAnchor,
+    /** Tu huella. Se puede reemplazar en marcha (cuando tocás «Soy yo» o la volvés a grabar). */
+    @Volatile var anchor: OwnerVoiceAnchor,
     private val loudspeaker: LoudspeakerDetector,
     private val ttsSuppressed: () -> Boolean,
     private val sink: EpisodeSink,
@@ -124,7 +133,12 @@ class AudioFilterPipeline(
     fun requestCut() { cutRequested = true }
     private fun forced(now: Long) = now < forcedUntilWallMs
     private var episodeForced = false
-    val stats = PipelineStats()
+    val stats = PipelineStats().also { it.ownerThreshold = anchor.threshold }
+    val tv = TvGuard()
+
+    /** El celular está reproduciendo algo por su parlante (video, música, audio de WhatsApp). Lo actualiza el servicio. */
+    @Volatile var phonePlaying = false
+    private var openWithPhone = false
 
     // Reloj por conteo de muestras: inmune a jitter de lectura y a cambios del reloj de pared.
     private val t0 = startWallMs
@@ -177,11 +191,12 @@ class AudioFilterPipeline(
                 openStartMs = now - preRoll.size * FRAME_MS
                 preRoll.clear()
                 speechEvents?.invoke(true, openStartMs)
-                silentFrames = 0; vadSum = p; musicSum = m; openCount = 1
+                silentFrames = 0; vadSum = p; musicSum = m; openCount = 1; openWithPhone = phonePlaying
             }
         } else {
             cur.add(frame.copyOf())
             vadSum += p; musicSum += m; openCount++
+            if (phonePlaying) openWithPhone = true
             silentFrames = if (p < cfg.vadEnd) silentFrames + 1 else 0
             if (silentFrames * FRAME_MS >= cfg.hangoverMs || cur.size * FRAME_MS >= cfg.maxSegmentMs) closeSegment(now)
         }
@@ -220,47 +235,65 @@ class AudioFilterPipeline(
         val vadAvg = vadSum / openCount
 
         // Capa 1b
-        if (musicAvg >= cfg.musicThreshold) { stats.droppedMusic++; trace?.invoke("musica ${keep * FRAME_MS}ms m=$musicAvg"); return }
+        if (musicAvg >= cfg.musicThreshold) {
+            if (!openWithPhone) tv.media(now, keep * FRAME_MS.toLong())
+            stats.droppedMusic++; trace?.invoke("musica ${keep * FRAME_MS}ms m=$musicAvg"); return
+        }
         // Capa 2
-        val sim = embedder.maxSimilarity(anchor.embedding, samples) ?: 0f
+        val endMs = openStartMs + keep * FRAME_MS
+        val tvOn = tv.tvOn(now)
+        stats.tvOn = tvOn
+        val vs = embedder.score(anchor.embedding, samples)
+        val sim = vs.best
         stats.lastOwnerSim = sim
-        val isOwner = sim >= anchor.threshold
+        // Con la tele prendida, una frase larga tiene que parecerse a tu voz en más de un tramo; y si se parece
+        // claramente más a una voz que ya venía sonando de fondo, no sos vos.
+        val isOwner = sim >= anchor.threshold && (!tvOn || vs.second >= anchor.threshold - 0.08f) &&
+            tv.backgroundSimilarity(vs.embedding) <= sim + 0.10f
+        val voice = if (openWithPhone) null else if (isOwner) { tv.owner(openStartMs, endMs); null } else tv.foreign(openStartMs, endMs, vs.embedding)
+        val background = tv.isBackground(voice)
         // Capa 3 (sólo puede descartar voces ajenas; en modo "Grabar esta charla" no descarta: puede ser un altavoz de reunión)
         val ls = loudspeaker.score(samples)
         // Sólo se descarta como "parlante/TV" una voz que claramente NO es la tuya. Tu voz de lejos o con eco puede
         // parecer parlante: si se parece a la tuya, o sigue a una frase tuya dentro de una charla, se guarda.
-        val nearOwnerVoice = sim >= anchor.threshold - 0.15f
-        val followsOwner = episodeId != null && openStartMs - lastOwnerEndMs in 0..2_500
+        val nearOwnerVoice = !tvOn && sim >= anchor.threshold - 0.10f
+        val followsOwner = !tvOn && episodeId != null && openStartMs - lastOwnerEndMs in 0..2_500
         if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && ls >= cfg.loudspeakerRejectThreshold) {
             stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls"); return
         }
 
         val seg = SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, samples, musicAvg, vadAvg, sim, isOwner, ls)
+        seg.voice = voice
         // Órdenes: tus frases de 0,5–10 s. Un pedacito corto pegado a tu frase anterior (la segunda mitad de
         // "Mandale un WhatsApp a Juan, … diciendo que llego tarde") también va, aunque su huella sea menos segura:
         // en frases cortas la comparación de voz es poco confiable.
-        val continuation = !isOwner && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.20f
+        val continuation = !isOwner && !background && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.15f
         trace?.invoke("frase ${seg.durationMs}ms sim=$sim owner=$isOwner cont=$continuation")
         // Un pedacito corto ("Cuni,") puede no parecerse a tu voz (es una sola palabra): igual se mira, porque sólo vale con la palabra clave.
         val wakeOnly = !isOwner && !continuation && wakeOnlyCandidates &&
-            (seg.durationMs in 280..1_300 || (seg.durationMs in 700..8_000 && sim >= anchor.threshold - 0.22f))
+            (seg.durationMs in 280..1_300 || (seg.durationMs in 700..8_000 && sim >= anchor.threshold - 0.12f))
         seg.trusted = isOwner || continuation
         if (((isOwner || continuation) && seg.durationMs in 500..10_000) || wakeOnly) { markOffered(); onOwnerSegment(seg) }
-        else if (!isOwner && seg.durationMs in 300..2_500 && sim >= anchor.threshold - 0.25f) onPrefixCandidate?.invoke(seg)
+        else if (!isOwner && seg.durationMs in 300..2_500 && sim >= anchor.threshold - 0.15f) onPrefixCandidate?.invoke(seg)
         if (isOwner) lastOwnerEndMs = seg.endMs
+        if (openWithPhone && !forced(now)) { stats.droppedPhone++; trace?.invoke("celular ${seg.durationMs}ms"); return }
         route(seg, now)
     }
 
     private fun route(seg: SpeechSegment, now: Long) {
         val cfg = config
-        if (seg.isOwner || seg.ownerSim >= anchor.threshold - 0.10f) lastOwnerSpeechMs = seg.endMs
+        // Para abrir una charla hace falta tu voz segura. Para mantenerla abierta alcanza una parecida (hablás de lejos),
+        // salvo que haya una tele prendida: ahí una voz parecida puede ser del programa.
+        val probablyOwner = seg.isOwner || (episodeId != null && seg.ownerSim >= anchor.threshold - 0.06f && !stats.tvOn && !tv.isBackground(seg.voice))
+        if (!probablyOwner && seg.startMs - lastOwnerSpeechMs <= cfg.ownerLookbackMs) seg.allowed = tv.allowAfterOwner(seg.startMs, seg.endMs, seg.voice)
+        if (probablyOwner) { seg.allowed = true; lastOwnerSpeechMs = seg.endMs }
         val id = episodeId
         if (id != null) { emit(id, seg); return }
 
         pending.addLast(seg)
         while (pending.isNotEmpty() && now - pending.first().endMs > cfg.ownerLookbackMs) pending.removeFirst()
         if (forced(now)) { startEpisode(forced = true); return }
-        val hasOwner = pending.any { it.isOwner || it.ownerSim >= anchor.threshold - 0.10f }
+        val hasOwner = pending.any { it.isOwner }
         val speech = pending.sumOf { it.durationMs }
         if (hasOwner && speech >= cfg.minSpeechToStartMs) startEpisode(forced = false)
     }
@@ -275,13 +308,17 @@ class AudioFilterPipeline(
         episodeSpeechMs = 0
         stats.episodes++
         val ownerTimes = pending.filter { it.isOwner }.map { it.endMs }
+        val firstOwner = pending.firstOrNull { it.isOwner }?.startMs ?: first.startMs
         for (seg in pending) {
             val nearOwner = forced || seg.isOwner || ownerTimes.any { kotlin.math.abs(it - seg.startMs) <= config.ownerLookbackMs }
-            if (nearOwner) emit(id, seg, skipOwnerCheck = true) else stats.droppedNoOwner++
+            val notTv = forced || seg.isOwner || (!tv.isBackground(seg.voice) && (seg.allowed ?: tv.allowBeforeOwner(seg.endMs, seg.voice, firstOwner)))
+            if (!nearOwner) stats.droppedNoOwner++ else if (!notTv) dropTv(seg) else { seg.allowed = true; emit(id, seg, skipOwnerCheck = true) }
         }
         pending.clear()
         onConversationActive(true)
     }
+
+    private fun dropTv(seg: SpeechSegment) { stats.droppedTv++; trace?.invoke("tele ${seg.durationMs}ms sim=${seg.ownerSim}") }
 
     private fun emit(id: Long, seg: SpeechSegment, skipOwnerCheck: Boolean = false) {
         val cfg = config
@@ -289,6 +326,7 @@ class AudioFilterPipeline(
         if (!seg.isOwner && !isForced) {
             if (cfg.ownerOnly) { stats.droppedOwnerOnly++; return }
             if (!skipOwnerCheck && seg.startMs - lastOwnerSpeechMs > cfg.ownerLookbackMs) { stats.droppedNoOwner++; return }
+            if (seg.allowed == false) { dropTv(seg); return }
         }
         if (!sink.canAcceptMoreAudio()) { stats.droppedBudget++; return }
         sink.onSegment(id, seg)

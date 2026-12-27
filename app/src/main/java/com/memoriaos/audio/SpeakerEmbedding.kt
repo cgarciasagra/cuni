@@ -116,6 +116,20 @@ class SpeakerEmbedder(private val env: OrtEnvironment, modelFile: File, threads:
         return starts.mapNotNull { s -> embed(samples, s, win)?.let { dot(anchor, it) } }.maxOrNull()
     }
 
+    /** Parecido con el ancla (la mejor ventana y la segunda) y huella media del segmento, en una sola pasada. */
+    class VoiceScore(val best: Float, val second: Float, val embedding: FloatArray?)
+
+    fun score(anchor: FloatArray, samples: FloatArray): VoiceScore {
+        val win = 3 * SAMPLE_RATE
+        val embs = if (samples.size <= win) listOfNotNull(embed(samples))
+            else listOf(0, (samples.size - win) / 2, samples.size - win).distinct().mapNotNull { embed(samples, it, win) }
+        if (embs.isEmpty()) return VoiceScore(0f, 0f, null)
+        val sims = embs.map { dot(anchor, it) }.sortedDescending()
+        val mean = FloatArray(embs[0].size)
+        for (e in embs) for (i in e.indices) mean[i] += e[i]
+        return VoiceScore(sims[0], sims.getOrElse(1) { sims[0] }, l2(mean))
+    }
+
     override fun close() = session.close()
 
     companion object {
@@ -138,6 +152,10 @@ class SpeakerEmbedder(private val env: OrtEnvironment, modelFile: File, threads:
 class OwnerVoiceAnchor(val embedding: FloatArray, val threshold: Float) {
     fun similarity(e: FloatArray) = SpeakerEmbedder.dot(embedding, e)
 
+    /** «Soy yo»: suma a tu huella un audio que confirmaste que es tuyo. */
+    fun learn(confirmed: FloatArray): OwnerVoiceAnchor =
+        OwnerVoiceAnchor(SpeakerEmbedder.l2(FloatArray(embedding.size) { embedding[it] * 0.7f + confirmed[it] * 0.3f }), threshold)
+
     fun save(file: File) {
         file.parentFile?.mkdirs()
         DataOutputStream(FileOutputStream(file)).use { out ->
@@ -148,19 +166,22 @@ class OwnerVoiceAnchor(val embedding: FloatArray, val threshold: Float) {
 
     companion object {
         private const val MAGIC = 0x4D4F5641 // "MOVA"
+        const val MIN_THRESHOLD = 0.40f
+        const val MAX_THRESHOLD = 0.53f
 
         fun load(file: File): OwnerVoiceAnchor? = runCatching {
             DataInputStream(FileInputStream(file)).use { inp ->
                 require(inp.readInt() == MAGIC)
                 val thr = inp.readFloat()
                 val n = inp.readInt()
-                OwnerVoiceAnchor(FloatArray(n) { inp.readFloat() }, thr)
+                OwnerVoiceAnchor(FloatArray(n) { inp.readFloat() }, thr.coerceIn(MIN_THRESHOLD, MAX_THRESHOLD))
             }
         }.getOrNull()
 
         /**
          * Enrolamiento: ≥30 s de voz limpia (sólo frames VAD). Ventanas de 3 s con salto 1.5 s.
-         * El umbral se fija por debajo de la autosimilitud (que está inflada) y se acota a [0.40, 0.65].
+         * El umbral se fija por debajo de la autosimilitud (que está inflada) y se acota a [0.40, 0.53]: medido, tu voz de lejos o con
+         * eco da 0,54–0,75 y las voces ajenas hasta 0,49 (la tele, 0,38). Con 0,65 tus frases salían como «Otro».
          * Se recalibra con la checklist en dispositivo (TV + voces de la familia).
          */
         fun enroll(embedder: SpeakerEmbedder, speech: FloatArray): OwnerVoiceAnchor {
@@ -177,7 +198,7 @@ class OwnerVoiceAnchor(val embedding: FloatArray, val threshold: Float) {
             val sims = embs.map { SpeakerEmbedder.dot(anchor, it).toDouble() }
             val mu = sims.average()
             val sd = sqrt(sims.sumOf { (it - mu) * (it - mu) } / sims.size)
-            val thr = (mu - 0.25 - sd).coerceIn(0.40, 0.65).toFloat()
+            val thr = (mu - 0.25 - sd).toFloat().coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
             return OwnerVoiceAnchor(anchor, thr)
         }
     }

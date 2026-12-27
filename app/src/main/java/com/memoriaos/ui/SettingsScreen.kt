@@ -546,10 +546,12 @@ internal fun MainActivity.SettingsScreen() {
                 MCard {
                     Text("Desde que empezó a escuchar", style = MaterialTheme.typography.titleSmall)
                     Text("Frases guardadas: ${st.keptSegments}\n" +
-                        "Descartadas por parecer TV o parlante: ${st.droppedLoudspeaker}\n" +
+                        "Descartadas por ser tele o video de fondo: ${st.droppedTv + st.droppedLoudspeaker}\n" +
+                        "Descartadas por sonar en este celular: ${st.droppedPhone}\n" +
                         "Descartadas por música: ${st.droppedMusic}\n" +
                         "Voces ajenas sin vos cerca: ${st.droppedNoOwner + st.droppedOwnerOnly}\n" +
-                        "Parecido de la última frase con tu voz: ${(st.lastOwnerSim * 100).toInt()}%",
+                        "Parecido de la última frase con tu voz: ${(st.lastOwnerSim * 100).toInt()}% (sos vos desde ${(st.ownerThreshold * 100).toInt()}%)" +
+                        if (st.tvOn) "\nAhora hay una tele o un video de fondo: estoy más estricta" else "",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(8.dp))

@@ -3,6 +3,7 @@ package com.memoriaos.ui
 import androidx.compose.ui.platform.LocalContext
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -143,7 +144,10 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
     var menu by remember { mutableStateOf(false) }
     val e = ep ?: return
     val sec = SummarySections.parse(e.summaryMd)
-    val persons = sec["Personas"].orEmpty()
+    val myName = graph.settings.ownerName
+    // Si en la charla dijeron tu nombre, ese sos vos: no es la otra persona.
+    val persons = sec["Personas"].orEmpty().filterNot { com.memoriaos.work.ProcessEpisodeWorker.isOwnerName(it, myName) }
+    var claim by remember { mutableStateOf<SegmentLine?>(null) }
     val lines = SegmentLine.fromJson(e.segmentsJson).ifEmpty {
         TranscriptLine.parse(e.transcriptText.orEmpty()).map { SegmentLine(e.startedAt, e.startedAt, it.speaker, it.text, null) }
     }
@@ -209,7 +213,7 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
                 }) { Text("Borrar audio") }
             }
         }
-        item { SectionLabel("Transcripción · mantené apretada una frase para borrarla", Modifier.padding(top = 4.dp)) }
+        item { SectionLabel("Transcripción · mantené apretada una frase para borrarla. Si dice otro nombre y eras vos, tocá «Soy yo»", Modifier.padding(top = 4.dp)) }
         items(lines, key = { "${it.startMs}-${it.speaker}-${it.text.hashCode()}" }) { l ->
             val mine = l.isOwner
             val file = l.file?.let { java.io.File(dir, it) }?.takeIf { it.exists() }
@@ -229,6 +233,8 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(label(l.speaker), style = MaterialTheme.typography.labelSmall,
                                 color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
+                            if (!mine) Text("Soy yo", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { claim = l }.padding(horizontal = 12.dp, vertical = 8.dp))
                             if (file != null) {
                                 Spacer(Modifier.width(6.dp))
                                 Icon(Icons.Outlined.PlayArrow, "Escuchar", Modifier.size(16.dp),
@@ -240,6 +246,21 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
                 }
             }
         }
+    }
+    claim?.let { l ->
+        fun apply(only: Long?) { claim = null; scope.launch {
+            val learned = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { graph.episodes.claimAsMine(e.id, l.speaker, only, graph.models, graph.ortEnv) }.getOrDefault(false)
+            }
+            android.widget.Toast.makeText(this@EpisodeDetail, if (learned) "Listo. Corregí la charla y aprendí mejor tu voz." else "Listo, corregí la charla.", android.widget.Toast.LENGTH_LONG).show()
+        } }
+        AlertDialog(onDismissRequest = { claim = null }, title = { Text("¿Eras vos?") },
+            text = { Text("Dijo: «${l.text.take(120)}»\n\nLo cambio a tu nombre y, si está el audio, aprendo mejor tu voz.") },
+            confirmButton = { Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = { apply(l.startMs) }) { Text("Sólo esta frase") }
+                if (lines.count { it.speaker == l.speaker } > 1) TextButton(onClick = { apply(null) }) { Text("Todas las de «${label(l.speaker)}»") }
+                TextButton(onClick = { claim = null }) { Text("Cancelar") }
+            } })
     }
     confirm?.let { (msg, action) ->
         AlertDialog(onDismissRequest = { confirm = null }, title = { Text("¿Confirmás?") }, text = { Text(msg) },

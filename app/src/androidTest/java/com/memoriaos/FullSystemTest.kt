@@ -99,7 +99,7 @@ class FullSystemTest {
         val a = emb.use { OwnerVoiceAnchor.enroll(it, pcm) }
         a.save(g.models.ownerAnchor)
         anchor = a
-        check("enrolamiento", a.threshold in 0.40f..0.65f, "umbral=${a.threshold}")
+        check("enrolamiento", a.threshold in 0.40f..0.53f, "umbral=${a.threshold}")
     }
 
     // ───────────── 2. Micrófono simulado: TV, música, charla real, comandos ─────────────
@@ -892,6 +892,55 @@ class FullSystemTest {
         val saved = g.secrets.get(com.memoriaos.query.Gemini.KEY)
         com.memoriaos.query.Gemini.setKey(ctx, null)
         check("gemini_limpia_la_clave", saved == "AQ.prueba-1" && !com.memoriaos.query.Gemini.ready(ctx))
+    }
+
+    // ───────── 21e. La tele de fondo y los videos del celular no se guardan; tus frases dicen que sos vos ─────────
+    @Test fun t21e_tele_y_tu_voz() = runBlocking {
+        val a = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad)
+        val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        fun run(files: List<String>, phone: Boolean = false): Pair<List<Boolean>, com.memoriaos.audio.PipelineStats> {
+            val kept = mutableListOf<Boolean>()
+            val sink = object : com.memoriaos.audio.EpisodeSink {
+                override fun onConversationStarted(startedAtMs: Long, forced: Boolean) = 1L
+                override fun onSegment(episodeId: Long, segment: com.memoriaos.audio.SpeechSegment) { kept += segment.isOwner }
+                override fun onConversationEnded(episodeId: Long, endedAtMs: Long, ownerPresent: Boolean, speechMs: Long) {}
+                override fun canAcceptMoreAudio() = true
+            }
+            vad.reset()
+            val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false }, sink, System.currentTimeMillis(), {}, {})
+            p.config = PipelineConfig.forState(CaptureState.AMBIENT_WATCH, ownerOnly = false, ownerWindowMin = 2)
+            p.phonePlaying = phone
+            val f = FloatArray(FRAME_SAMPLES)
+            fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+            for (n in files) { feed(audio("sim/$n.wav")); feed(FloatArray(12_000)) }
+            p.flush()
+            return kept to p.stats
+        }
+        val tv = List(3) { "tv_only" }
+        val (solo, st1) = run(tv + listOf("conv_1_yo", "tv_only", "conv_3_yo", "tv_only"))
+        check("tele_mientras_hablas_no_se_guarda", solo.isNotEmpty() && solo.all { it }, "$solo tele=${st1.droppedTv}")
+        val (charla, st2) = run(tv + listOf("conv_1_yo", "conv_2_otro", "conv_3_yo", "conv_4_otro"))
+        check("charla_real_con_tele_se_guarda", charla.count { !it } == 2 && charla.count { it } >= 2, "$charla tele=${st2.droppedTv}")
+        val (cel, st3) = run(listOf("conv_1_yo", "tv_only", "conv_3_yo"), phone = true)
+        check("video_del_celular_no_se_guarda", cel.isEmpty() && st3.droppedPhone > 0, "$cel celular=${st3.droppedPhone}")
+        vad.close(); emb.close()
+
+        // «Christian» sos vos, y «Soy yo» corrige la charla y aprende tu voz.
+        val w = ProcessEpisodeWorker.Companion
+        check("tu_nombre_sos_vos", w.isOwnerName("Christian", "christian") && !w.isOwnerName("Juan", "Christian") && !w.isOwnerName("Juan", ""))
+        val id = feedConversation(listOf("sim/conv_1_yo.wav", "sim/conv_2_otro.wav", "sim/conv_3_yo.wav"))
+        waitDone(id, "soy_yo")
+        val before = com.memoriaos.nlp.SegmentLine.fromJson(g.db.episodes().byId(id)!!.segmentsJson)
+        val wrong = before.map { if (it.isOwner) it.copy(speaker = "Otro 9") else it }
+        g.db.episodes().setSegments(id, com.memoriaos.nlp.SegmentLine.toJson(wrong), com.memoriaos.nlp.SegmentLine.transcript(wrong))
+        val hasWav = wrong.any { l -> l.speaker == "Otro 9" && l.endMs - l.startMs >= 1_500 && l.file?.let { java.io.File(g.episodes.episodeDir(id), it).exists() } == true }
+        val learned = g.episodes.claimAsMine(id, "Otro 9", null, g.models, g.ortEnv)
+        val after = com.memoriaos.nlp.SegmentLine.fromJson(g.db.episodes().byId(id)!!.segmentsJson)
+        val now = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        check("soy_yo_corrige_y_aprende", before.any { it.isOwner } && after.map { it.speaker } == before.map { it.speaker } && learned == hasWav && now.similarity(a.embedding) > 0.9f,
+            "aprendio=$learned audio=$hasWav parecido=${now.similarity(a.embedding)} ${after.map { it.speaker }}")
+        a.save(g.models.ownerAnchor)
     }
 
     @Test fun t22_rendimiento() {

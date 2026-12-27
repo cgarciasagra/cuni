@@ -144,7 +144,12 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
             if (g.settings.retention == RetentionPolicy.DELETE_RAW_AFTER_TRANSCRIBE && !keepsAudioFor(ep.startedAt, ep.endedAt))
                 segs.forEach { it.wav.delete() }
             // Separar voces ajenas de ESTA charla en Otro 1, Otro 2… y ponerles nombre si las conocemos.
-            val others = segs.filter { !it.isOwner }
+            // Primero, tus propias frases que en vivo no alcanzaron el umbral (cortas o de lejos): juntas sí se reconocen.
+            val anchor = com.memoriaos.audio.OwnerVoiceAnchor.load(g.models.ownerAnchor)
+            val doubtful = segs.filter { !it.isOwner }
+            val mine = segs.filter { it.isOwner }.map { it.startMs }.toMutableSet()
+            mine += ownerAmong(doubtful, doubtful.map { readEmb(embFile(it)) }, anchor).map { it.startMs }
+            val others = segs.filter { it.startMs !in mine }
             val embs = others.map { readEmb(embFile(it)) }
             val labels = SpeakerClustering.cluster(embs)
             val labelOf = others.withIndex().associate { (i, s) -> s.startMs to labels[i] }
@@ -157,18 +162,18 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
                 val t = s.transcriptFile.takeIf { it.exists() }?.readText()?.trim().orEmpty()
                 if (t.isBlank() || spoken.any { TextNorm.jaccard(it, t) >= 0.6 }) return@mapNotNull null
                 // Lo que le dijiste a Cuni ("Cuni, ¿qué hora es?") es una orden, no parte de la charla: no va al resumen.
-                if (s.isOwner && (com.memoriaos.nlp.VoiceCommands.isOnlyWake(t) || com.memoriaos.nlp.VoiceCommands.parse(t, requireWake = true) != null)) return@mapNotNull null
+                if (s.startMs in mine && (com.memoriaos.nlp.VoiceCommands.isOnlyWake(t) || com.memoriaos.nlp.VoiceCommands.parse(t, requireWake = true) != null)) return@mapNotNull null
                 val label = labelOf[s.startMs]
                 val spk = when {
-                    s.isOwner -> "Yo"
+                    s.startMs in mine || (label != null && isOwnerName(named[label]?.displayName, g.settings.ownerName)) -> "Yo"
                     label != null && named[label] != null -> named[label]!!.displayName
                     multi -> "Otro $label"
                     else -> "Otro"
                 }
                 SegmentLine(s.startMs, s.endMs, spk, t, s.wav.name.takeIf { s.wav.exists() })
             }
-            ownerMs = segs.filter { it.isOwner }.sumOf { it.durationMs }
-            otherMs = segs.filter { !it.isOwner }.sumOf { it.durationMs }
+            ownerMs = segs.filter { it.startMs in mine }.sumOf { it.durationMs }
+            otherMs = segs.filter { it.startMs !in mine }.sumOf { it.durationMs }
             lsMean = segs.map { it.loudspeaker }.average().toFloat()
         }
 
@@ -355,6 +360,20 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
     }.getOrNull()
 
     companion object {
+        /** De las voces dudosas, cuáles sos vos: se comparan agrupadas, que es mucho más seguro que frase por frase. */
+        fun ownerAmong(segs: List<SegmentMeta>, embs: List<FloatArray?>, anchor: com.memoriaos.audio.OwnerVoiceAnchor?): List<SegmentMeta> {
+            if (anchor == null || segs.isEmpty()) return emptyList()
+            val labels = SpeakerClustering.cluster(embs)
+            val mine = labels.indices.groupBy { labels[it] }.filterValues { idx ->
+                PersonVoices.centroid(idx.mapNotNull { embs[it] })?.let { PersonVoices.cosine(it, anchor.embedding) >= anchor.threshold } == true
+            }.values.flatten().toSet()
+            return segs.filterIndexed { i, _ -> i in mine }
+        }
+
+        /** La persona «Christian» sos vos si así te llamás en Ajustes: no es otro. */
+        fun isOwnerName(name: String?, ownerName: String): Boolean =
+            name != null && ownerName.isNotBlank() && TextNorm.normalize(name) == TextNorm.normalize(ownerName)
+
         private const val KEY_ID = "episode_id"
 
         private fun request(id: Long, charging: Boolean) = OneTimeWorkRequestBuilder<ProcessEpisodeWorker>()

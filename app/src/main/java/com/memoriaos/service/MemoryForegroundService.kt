@@ -79,6 +79,8 @@ class MemoryForegroundService : LifecycleService() {
             private set
         @Volatile private var instance: java.lang.ref.WeakReference<MemoryForegroundService>? = null
         fun pauseForListening() { listenPauseUntil = System.currentTimeMillis() + 60_000; instance?.get()?.applyPause() }
+        /** Cambió tu huella de voz («Soy yo»): se usa enseguida, sin reiniciar la escucha. */
+        fun reloadOwnerVoice(anchor: OwnerVoiceAnchor) { instance?.get()?.pipeline?.anchor = anchor }
         fun resumeAfterListening() { listenPauseUntil = 0L; instance?.get()?.applyPause() }
 
         private const val TAG = "MemoryFGS"
@@ -249,6 +251,15 @@ class MemoryForegroundService : LifecycleService() {
         }
     }
 
+    /** Este celular está sonando por el parlante (YouTube, música, audios). Con auriculares el micrófono no lo oye. */
+    private fun phoneSpeakerPlaying(am: android.media.AudioManager): Boolean = runCatching {
+        am.isMusicActive && am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) > 0 &&
+            am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).none { it.type in PRIVATE_OUTPUTS }
+    }.getOrDefault(false)
+    private val PRIVATE_OUTPUTS = setOf(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        23 /* TYPE_HEARING_AID */, 26 /* TYPE_BLE_HEADSET */)
+
     @SuppressLint("MissingPermission") // verificado en startCapture()
     private suspend fun runCaptureLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -297,6 +308,12 @@ class MemoryForegroundService : LifecycleService() {
             onOwnerSegment = { commands.offer(it) },
         )
         p.wakeOnlyCandidates = g.settings.requireWakeWord
+        p.tv.knownVoices = runCatching {
+            g.db.persons().all().filter { it.relationship != "self" }.mapNotNull { x -> x.voiceEmbeddingRef?.let { com.memoriaos.work.PersonVoices.load(java.io.File(it)) } }
+                .filter { com.memoriaos.work.PersonVoices.cosine(it, anchor.embedding) < anchor.threshold }
+        }.getOrDefault(emptyList())
+        val audioManager = getSystemService(android.media.AudioManager::class.java)
+        var playTick = 0
         commands.speakingSince = { p.speakingSinceMs }
         commands.audioClock = { p.audioClockMs }
         p.speechEvents = { opened, start -> commands.onSpeechEvent(opened, start) }
@@ -319,6 +336,7 @@ class MemoryForegroundService : LifecycleService() {
                     off += n
                 }
                 for (i in 0 until FRAME_SAMPLES) frame[i] = shorts[i] / 32768f
+                if (playTick++ % 12 == 0) p.phonePlaying = phoneSpeakerPlaying(audioManager)   // cada ~0,4 s
                 p.onFrame(frame)
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastWakeRefresh > 30 * 60_000L) { acquireWakeLock(); lastWakeRefresh = now }

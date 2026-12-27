@@ -69,6 +69,8 @@ flowchart TD
     DB --> BRAIN[Capa Segundo Cerebro<br/>pre-reunión · resúmenes · recordatorios]
 ```
 
+**Tele de fondo (`TvGuard`).** Una voz que habla ≥20 s sin que participes se toma como tele, radio o video y no entra en la charla, aunque hables después (tampoco lo que quedó en espera). Con algo prendido, una voz nueva sólo entra si te contesta. Quien conversa con vos o ya es conocido no se confunde. Las huellas viven en memoria y se olvidan a los 5 min. Lo que reproduce este celular por el parlante no se guarda. El umbral de tu voz se acota a 0,53 (antes 0,65 y tus frases de lejos salían como «Otro»), y «Soy yo» en Charlas corrige y aprende.
+
 **Regla central contra la TV.** Una voz que no es la tuya **sólo se guarda si hablaste en los últimos 60 s**. Si estás callado mirando el noticiero, nada llega al disco, aunque el VAD detecte voz y la heurística de música falle. Esto depende de la Capa 2, así que el enrolamiento de voz es obligatorio para capturar.
 
 ---

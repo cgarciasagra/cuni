@@ -167,6 +167,30 @@ class EpisodeRepository(
     }
 
     /**
+     * «Soy yo»: esas frases son tuyas ([startMs] = una sola; null = todas las de [speaker]). Corrige la charla y la
+     * búsqueda, y si todavía está el audio aprende tu voz. Devuelve true si pudo aprender.
+     */
+    suspend fun claimAsMine(episodeId: Long, speaker: String, startMs: Long?, models: com.memoriaos.core.ModelStore, env: ai.onnxruntime.OrtEnvironment): Boolean {
+        val ep = db.episodes().byId(episodeId) ?: return false
+        val old = SegmentLine.fromJson(ep.segmentsJson)
+        val hit = old.filter { it.speaker == speaker && (startMs == null || it.startMs == startMs) }
+        if (hit.isEmpty()) return false
+        saveLines(ep, old.map { if (it in hit) it.copy(speaker = "Yo") else it })
+        val anchor = com.memoriaos.audio.OwnerVoiceAnchor.load(models.ownerAnchor) ?: return false
+        val wavs = hit.filter { it.endMs - it.startMs >= 1_500 }.sortedByDescending { it.endMs - it.startMs }.take(6)
+            .mapNotNull { l -> l.file?.let { File(episodeDir(episodeId), it) }?.takeIf { it.exists() } }
+        if (wavs.isEmpty()) return false
+        val embs = com.memoriaos.audio.SpeakerEmbedder(env, models.speakerEmbedding).use { e -> wavs.mapNotNull { e.score(anchor.embedding, Wav.read(it)).embedding } }
+        val c = com.memoriaos.work.PersonVoices.centroid(embs) ?: return false
+        // Muy distinta de tu voz (un toque por error, o varias voces mezcladas): se corrige el texto pero no se aprende.
+        if (com.memoriaos.work.PersonVoices.cosine(c, anchor.embedding) < 0.30f) return false
+        val learned = anchor.learn(c)
+        learned.save(models.ownerAnchor)
+        com.memoriaos.service.MemoryForegroundService.reloadOwnerVoice(learned)
+        return true
+    }
+
+    /**
      * Borrar UNA frase: se quita de la charla, su audio y el índice de búsqueda se regeneran.
      * El resumen y los pendientes ya generados no se reescriben (se pueden borrar aparte).
      */
@@ -180,6 +204,11 @@ class EpisodeRepository(
             val base = File(episodeDir(episodeId), f)
             base.delete(); File(base.path.removeSuffix(".wav") + ".txt").delete(); File(base.path.removeSuffix(".wav") + ".emb").delete()
         } }
+        saveLines(ep, lines)
+    }
+
+    private suspend fun saveLines(ep: EpisodeEntity, lines: List<SegmentLine>) {
+        val episodeId = ep.id
         val transcript = SegmentLine.transcript(lines)
         val single = db.participants().personIdsForEpisode(episodeId).singleOrNull()
         db.withTransaction {
