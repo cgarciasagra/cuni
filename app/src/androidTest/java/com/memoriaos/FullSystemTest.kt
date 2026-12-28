@@ -608,7 +608,7 @@ class FullSystemTest {
         Thread.sleep(4_000)
         val tercera = com.memoriaos.query.VoiceAssistant.onUtterance(ctx, "¿Qué hora es?")
         Thread.sleep(1_500)
-        check("charla_tercera_vuelta", tercera && com.memoriaos.query.VoiceAssistant.lastReply.orEmpty().startsWith("Son las"), com.memoriaos.query.VoiceAssistant.lastReply)
+        check("charla_tercera_vuelta", tercera && com.memoriaos.query.VoiceAssistant.lastReply.orEmpty().let { it.startsWith("Son las") || it.startsWith("Es la") }, com.memoriaos.query.VoiceAssistant.lastReply)
         waited = 0; while (g.tts.isSpeaking && waited < 15_000) { Thread.sleep(200); waited += 200 }
         // Silencio de 15 s: la charla termina sola.
         Thread.sleep(16_000)
