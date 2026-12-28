@@ -13,6 +13,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.workDataOf
 import com.memoriaos.audio.AudioFilterPipeline
+import com.memoriaos.audio.EpisodeSink
 import com.memoriaos.audio.FRAME_SAMPLES
 import com.memoriaos.audio.HeuristicMusicDetector
 import com.memoriaos.audio.LoudspeakerDetector
@@ -20,6 +21,7 @@ import com.memoriaos.audio.OwnerVoiceAnchor
 import com.memoriaos.audio.PipelineConfig
 import com.memoriaos.audio.SileroVad
 import com.memoriaos.audio.SpeakerEmbedder
+import com.memoriaos.audio.SpeechSegment
 import com.memoriaos.audio.Wav
 import com.memoriaos.audio.YamnetMusicClassifier
 import com.memoriaos.data.ActionStatus
