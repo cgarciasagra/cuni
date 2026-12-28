@@ -71,8 +71,11 @@ class AlarmRingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_SILENCE) { stopSelf(); return START_NOT_STICKY }
-        itemId = intent?.getLongExtra(EXTRA_ITEM, -1L) ?: -1L
-        reason = intent?.getStringExtra(EXTRA_TEXT).orEmpty()
+        val newId = intent?.getLongExtra(EXTRA_ITEM, -1L) ?: -1L
+        val newReason = intent?.getStringExtra(EXTRA_TEXT).orEmpty()
+        // Dos recordatorios a la misma hora: se dicen los dos, y el primero queda además como aviso para marcarlo.
+        if (itemId >= 0 && itemId != newId && player != null) { missedNotice(); reason = "$newReason. Y también: $reason" } else reason = newReason
+        itemId = newId
         val n = notification(this, itemId, reason)
         if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         else startForeground(NOTIF_ID, n)
@@ -88,13 +91,28 @@ class AlarmRingService : Service() {
 
     private fun ring() {
         player?.release()
-        val uri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        player = runCatching {
-            MediaPlayer().apply { setAudioAttributes(alarmAttrs); setDataSource(this@AlarmRingService, uri); isLooping = true; prepare(); start() }
-        }.getOrNull()
+        louder()
+        // Si el tono elegido no se puede abrir, se prueba con los otros: nunca queda muda.
+        player = sequenceOf(RingtoneManager.TYPE_ALARM, RingtoneManager.TYPE_RINGTONE, RingtoneManager.TYPE_NOTIFICATION)
+            .flatMap { sequenceOf(runCatching { RingtoneManager.getActualDefaultRingtoneUri(this, it) }.getOrNull(), RingtoneManager.getDefaultUri(it)) }
+            .filterNotNull().firstNotNullOfOrNull { uri ->
+                val p = MediaPlayer()
+                runCatching { p.setAudioAttributes(alarmAttrs); p.setDataSource(this, uri); p.isLooping = true; p.prepare(); p.start(); p }
+                    .onFailure { p.release() }.getOrNull()
+            }
         val vib = getSystemService(Vibrator::class.java)
         runCatching { vib?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 600), 0), alarmAttrs) }
+    }
+
+    private var oldVolume = -1
+    /** Con el volumen de alarma en cero o muy bajo no se oiría: se sube al 60 % mientras suena y después vuelve como estaba. */
+    private fun louder() {
+        val am = getSystemService(AudioManager::class.java)
+        runCatching {
+            val want = (am.getStreamMaxVolume(AudioManager.STREAM_ALARM) * 0.6f).toInt().coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            if (cur < want) { if (oldVolume < 0) oldVolume = cur; am.setStreamVolume(AudioManager.STREAM_ALARM, want, 0) }
+        }
     }
 
     private var ttsReady = false
@@ -117,10 +135,18 @@ class AlarmRingService : Service() {
     }
 
     private fun missed() {
+        // Nadie la atendió: vuelve a sonar a los 10 minutos, hasta 2 veces más.
+        val p = getSharedPreferences("alarms", MODE_PRIVATE)
+        val n = p.getInt("r$itemId", 0)
+        if (n < 2) { p.edit().putInt("r$itemId", n + 1).apply(); ReminderScheduler.scheduleExtra(this, itemId, System.currentTimeMillis() + SNOOZE_MS, "Sigue pendiente") }
+        missedNotice()
+        stopSelf()
+    }
+
+    private fun missedNotice() {
         Notifier.post(this, Notifier.CH_REMINDER, 5_000 + itemId.toInt(), "Recordatorio sin atender", reason, tab = "pendientes",
             action = NotificationCompat.Action(0, "Hecho", PendingIntent.getBroadcast(this, itemId.toInt(),
                 Intent(this, ActionDoneReceiver::class.java).putExtra("item", itemId), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)))
-        stopSelf()
     }
 
     override fun onDestroy() {
@@ -128,6 +154,7 @@ class AlarmRingService : Service() {
         player?.runCatching { stop(); release() }; player = null
         tts?.runCatching { stop(); shutdown() }; tts = null
         runCatching { getSystemService(Vibrator::class.java)?.cancel() }
+        if (oldVolume >= 0) runCatching { getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, oldVolume, 0) }
         ringingItem = null
         super.onDestroy()
     }
@@ -145,10 +172,12 @@ class AlarmRingService : Service() {
         @Volatile var ringingItem: Long? = null
 
         fun start(ctx: Context, itemId: Long, text: String) {
-            ringingItem = itemId
             val i = Intent(ctx, AlarmRingService::class.java).putExtra(EXTRA_ITEM, itemId).putExtra(EXTRA_TEXT, text)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+            ringingItem = itemId
         }
+
+        fun clearRetries(ctx: Context, id: Long) = ctx.getSharedPreferences("alarms", Context.MODE_PRIVATE).edit().remove("r$id").apply()
 
         fun silence(ctx: Context) = runCatching { ctx.stopService(Intent(ctx, AlarmRingService::class.java)) }
 
@@ -211,7 +240,12 @@ class AlarmActionReceiver : BroadcastReceiver() {
 
         suspend fun act(ctx: Context, id: Long, snooze: Boolean) {
             val dao = ctx.graph.db.actionItems()
-            if (snooze) {
+            AlarmRingService.clearRetries(ctx, id)
+            ReminderScheduler.cancelExtra(ctx, id)
+            if (snooze && dao.byId(id)?.recurrence != null) {
+                // Una rutina pospuesta no cambia su horario de todos los días.
+                ReminderScheduler.scheduleExtra(ctx, id, System.currentTimeMillis() + AlarmRingService.SNOOZE_MS, "Pospuesto")
+            } else if (snooze) {
                 val at = System.currentTimeMillis() + AlarmRingService.SNOOZE_MS
                 dao.setDue(id, at)
                 ReminderScheduler.schedule(ctx, id, at)

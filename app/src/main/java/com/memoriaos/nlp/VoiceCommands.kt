@@ -55,8 +55,22 @@ object VoiceCommands {
 
     /** Sólo la palabra clave ("Cuni." / "Che, Cuni?"), sin pedido. */
     fun isOnlyWake(text: String): Boolean {
-        val m = wakeStart.find(text) ?: return false
-        return text.substring(m.range.last + 1).replace(Regex("[\\s,.!?¿¡:]"), "").isEmpty()
+        val t = collapseWake(text)
+        val m = wakeStart.find(t) ?: return false
+        return t.substring(m.range.last + 1).replace(Regex("[\\s,.!?¿¡:]"), "").isEmpty()
+    }
+
+    private val helloWake = Regex("""^[\s¡]*hola[\s,.!]+""", RegexOption.IGNORE_CASE)
+    /** "Cuni, Cuni, ¿qué hora es?" → "Cuni, ¿qué hora es?" (y "Cuni Cuni" → "Cuni"). */
+    fun collapseWake(text: String): String {
+        var t = text.trim()
+        helloWake.find(t)?.let { m -> t.substring(m.range.last + 1).let { if (wakeStart.containsMatchIn(it)) t = it } }
+        while (true) {
+            val m = wakeStart.find(t) ?: return t
+            val rest = t.substring(m.range.last + 1).trim()
+            if (!wakeStart.containsMatchIn(rest)) return t
+            t = rest
+        }
     }
 
     /**
@@ -67,7 +81,7 @@ object VoiceCommands {
         val words = TextNorm.tokens(text).size
         return words <= 1 || words <= speechMs / 1_000.0 * MAX_WORDS_PER_SEC
     }
-    private const val MAX_WORDS_PER_SEC = 4.0
+    private const val MAX_WORDS_PER_SEC = 5.5
 
     /** Empieza con algo PARECIDO a «Cuni» ("Memoria", "Mi moriax", "Memorial"): vale la pena reconocerlo con más precisión. */
     private val maybeWakeRe = Regex("""^\s*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?(?:memo\p{L}*|mi\s*mor\p{L}*|me\s+mor\p{L}*|nemor\p{L}*|[ck]u+n\p{L}{0,2}|[ck]oon\p{L}*|[gt]uni)\b""", RegexOption.IGNORE_CASE)
@@ -114,8 +128,27 @@ object VoiceCommands {
         return "Cuni, " + m.groupValues[2]
     }
 
+    /**
+     * El reconocedor de Google no pone comas: "coni qué hora es". Si la primera palabra suena como «Cuni» y lo que sigue
+     * empieza como una pregunta o un pedido, vale.
+     */
+    private val requestStart = setOf("que", "cual", "cuales", "quien", "quienes", "cuando", "cuanto", "cuanta", "cuantos", "cuantas", "donde", "como",
+        "por", "recordame", "acordate", "anota", "anotame", "decime", "contame", "mandale", "llama", "llamala", "llamalo", "poneme", "haceme", "sabes",
+        "hay", "tengo", "tome", "buscame", "explicame", "charlemos", "ayuda", "estacione")
+    /** "Cuni, ayuda": pedidos de UNA palabra. Antes no se entendían por voz. */
+    private val oneWordRequests = setOf("ayuda", "ayudame", "auxilio", "socorro", "emergencia", "charlemos", "charlamos", "gracias", "chau", "clima", "hora", "fecha")
+    private fun firstWordWake(text: String): String? {
+        val words = text.trim().trimStart('¿', '¡').split(Regex("\\s+"))
+        if (words.size < 2) return null
+        val w = TextNorm.normalize(words[0]).replace(Regex("[^a-zñ]"), "")
+        if (w.length !in 3..6 || w in notVocative || !(w in wakeSoundAlikes || editDistance(w, "cuni") <= 1)) return null
+        val next = TextNorm.normalize(words[1]).replace(Regex("[^a-z]"), "")
+        if (if (words.size == 2) next !in oneWordRequests else next !in requestStart) return null
+        return "Cuni, " + words.drop(1).joinToString(" ")
+    }
+
     fun parse(raw: String, requireWake: Boolean = false): Command? {
-        val text = raw.trim().trimEnd('.', '!', '?').let { t -> if (wakeStart.containsMatchIn(t)) t else fuzzyVocative(t) ?: t }
+        val text = collapseWake(raw).trimEnd('.', '!', '?').let { t -> if (wakeStart.containsMatchIn(t)) t else fuzzyVocative(t) ?: firstWordWake(t) ?: t }
         val hasWake = wakeAny.containsMatchIn(text) || wakeStart.containsMatchIn(text) || wakeEnd.containsMatchIn(text)
         // Con la palabra obligatoria, "recordame que te debo plata" dicho en una charla no es una orden.
         if (requireWake && !hasWake) return null
@@ -139,7 +172,7 @@ object VoiceCommands {
         // Cualquier otra cosa dicha empezando con "Cuni, …" es una pregunta.
         wakeStart.find(text)?.let { m ->
             val q = text.substring(m.range.last + 1).trim().trim('¿', '?', ' ')
-            if (TextNorm.tokens(q).size >= 2) return Command.Ask(q.replaceFirstChar { it.uppercase() })
+            if (TextNorm.tokens(q).size >= 2 || TextNorm.normalize(q) in oneWordRequests) return Command.Ask(q.replaceFirstChar { it.uppercase() })
         }
         return null
     }

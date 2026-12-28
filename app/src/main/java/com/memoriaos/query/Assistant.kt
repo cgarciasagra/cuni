@@ -21,10 +21,20 @@ object Assistant {
     private const val WIKI_WAIT_MS = 4_000L
 
     suspend fun answer(ctx: Context, text: String, allowAi: Boolean = true): QueryResult {
+        val r = resolve(ctx, text, allowAi)
+        // Lo que hablás con Cuni también se recuerda (menos la hora y los momentos difíciles).
+        if (allowAi && r !is QueryResult.Pending && Clock.fast(text) == null && !com.memoriaos.work.Companion.isCrisis(text) && com.memoriaos.work.CallHelper.parse(text) == null)
+            runCatching { com.memoriaos.work.MediaMemory.talkedWithCuni(ctx, text, r.spokenText) }
+        return r
+    }
+
+    private suspend fun resolve(ctx: Context, text: String, allowAi: Boolean): QueryResult {
         val g = ctx.graph
         if (allowAi) source = PHONE
         // Seguridad primero, siempre en el teléfono (sin internet también): crisis, "ayuda", "llamá a…", "estoy bien".
         if (com.memoriaos.work.Companion.isCrisis(text)) { com.memoriaos.work.Companion.begin(ctx, text); return QueryResult.Text(com.memoriaos.work.Companion.crisisReply(ctx)) }
+        // "Sí" / "no" a "¿Llamo a Laura?" (también con el botón).
+        if (com.memoriaos.work.CallHelper.waiting && com.memoriaos.work.CallHelper.onReply(ctx, text)) return QueryResult.Text(com.memoriaos.work.CallHelper.lastSaid)
         com.memoriaos.work.CallHelper.parse(text)?.let { return QueryResult.Text(com.memoriaos.work.CallHelper.ask(ctx, it)) }
         if (com.memoriaos.work.FamilyAlert.isOk(text)) com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { return QueryResult.Text(it) }
         // La hora y la fecha las sabe el teléfono: al instante y también sin internet.
@@ -57,6 +67,7 @@ object Assistant {
         Weather.dayOf(text)?.let { return QueryResult.Text(Weather.answer(ctx, it)) }
         if (Parking.isQuestion(text)) return Parking.answer(ctx)
         VoiceAssistant.lostThread(text)?.let { return QueryResult.Text(it) }
+        com.memoriaos.work.MediaMemory.answer(ctx, text)?.let { return QueryResult.Text(it) }
         DayDiary.dayOf(text)?.let { return QueryResult.Text(DayDiary.describe(ctx, it)) }
         // Cuidado: "ayuda", "llamá a Laura", "estoy bien", "charlemos".
         if (com.memoriaos.work.Companion.isCrisis(text)) { com.memoriaos.work.Companion.begin(ctx, text); return QueryResult.Text(com.memoriaos.work.Companion.crisisReply(ctx)) }
@@ -277,6 +288,10 @@ object VoiceAssistant {
         }
         return true
     }
+
+    /** Cuni hizo una pregunta y espera la respuesta: se acepta aunque no reconozca la voz. */
+    fun expectsReply(): Boolean = com.memoriaos.work.CallHelper.waiting || System.currentTimeMillis() < AiBrain.followUntil + 5_000 ||
+        pending?.let { System.currentTimeMillis() < it.second } == true
 
     enum class Choice { SUMMARY, EACH, NONE }
 

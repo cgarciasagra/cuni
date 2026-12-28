@@ -269,6 +269,10 @@ class EpisodeRepository(
         })
     }
 
+    /** Suma un fragmento a la búsqueda, con la hora en que se escuchó. */
+    suspend fun addChunk(episodeId: Long, text: String, at: Long) = db.chunks().insertAll(listOf(
+        MemoryChunkEntity(episodeId = episodeId, personId = null, text = text, embeddingVec = embedder.toBytes(embedder.embed(text)), createdAt = at)))
+
     /**
      * Lo que se extrajo de los mensajes del día (se puede llamar varias veces: no duplica pendientes ni datos).
      */

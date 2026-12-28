@@ -20,6 +20,8 @@ import com.memoriaos.nlp.Recurrence
 import com.memoriaos.nlp.TextNorm
 import com.memoriaos.query.GeneralAnswer
 import com.memoriaos.query.SelfReport
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
@@ -35,10 +37,38 @@ private fun nameOf(ctx: Context) = ctx.graph.settings.ownerName.takeIf { it.isNo
 // ═════════════════════════ "Cuni, ayuda" / "Cuni, llamá a Laura" ═════════════════════════
 object CallHelper {
     data class Target(val name: String?, val emergency: Boolean)
-    data class Pending(val label: String, val phone: String, val until: Long)
+    data class Pending(val label: String, val phone: String, val until: Long, val emergency: Boolean = false)
 
     @Volatile var pending: Pending? = null
         private set
+    /** Cuni preguntó "¿Llamo a…?" y espera la respuesta: vale cualquier voz. */
+    val waiting: Boolean get() = pending?.let { System.currentTimeMillis() <= it.until } == true
+    /** Lo último que dijo al llamar o cancelar. */
+    @Volatile var lastSaid = ""
+        private set
+    private fun say(ctx: Context, t: String) { lastSaid = t; ctx.graph.tts.speak(t) }
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    /** Cuánto se espera la respuesta a "Cuni, ayuda" antes de llamar igual. */
+    @Volatile var autoCallMs = 12_000L
+
+    /**
+     * "Cuni, ayuda" y no contestás: puede que no puedas. Se avisa y se llama igual a tu persona de confianza.
+     * Al 911 nunca se llama sin un sí: se deja el aviso listo para tocar.
+     */
+    private fun callIfNoAnswer(ctx: Context, p: Pending) {
+        val app = ctx.applicationContext
+        scope.launch {
+            delay(2_500)
+            while (app.graph.tts.isSpeaking) delay(300)
+            pending?.let { if (it === p || it.phone == p.phone) pending = it.copy(until = System.currentTimeMillis() + autoCallMs + 3_000) } ?: return@launch
+            delay(autoCallMs)
+            val still = pending ?: return@launch
+            if (still.phone != p.phone || !still.emergency) return@launch
+            pending = null
+            if (still.phone == "911") { dialNotice(app, still); say(app, "No te escuché. Tocá la pantalla para llamar al 911, o decime de nuevo: Cuni, ayuda.") }
+            else place(app, still, "No te escuché. Llamo a ${still.label}.")
+        }
+    }
 
     private val emergency = Regex("""^(?:ayuda|ayudame|auxilio|socorro|necesito ayuda|me cai|me siento (?:muy )?mal|emergencia|llama a (?:una )?ambulancia)$""")
     private val call = Regex("""^(?:llama(?:le|la|lo)?|llamame|llamar|comunicame con|marcale|marca)\s+(?:a\s+)?(.{2,40})$""")
@@ -63,11 +93,13 @@ object CallHelper {
         val until = System.currentTimeMillis() + 20_000
         if (wantsTrusted && hasTrusted) {
             val label = s.trustedName.ifBlank { "tu persona de confianza" }
-            pending = Pending(label, s.trustedPhone, until)
+            pending = Pending(label, s.trustedPhone, until, t.emergency)
+            if (t.emergency) callIfNoAnswer(ctx, pending!!)
             return if (t.emergency) "${nameOf(ctx)?.let { "$it, " } ?: ""}¿llamo a $label ahora?" else "¿Llamo a $label?"
         }
         if (t.emergency) {
-            pending = Pending("emergencias", "911", until)
+            pending = Pending("emergencias", "911", until, true)
+            callIfNoAnswer(ctx, pending!!)
             return "No tengo una persona de confianza cargada. ¿Llamo al 911?"
         }
         val phone = MessageComposer.lookup(ctx, t.name!!)?.phone
@@ -82,25 +114,36 @@ object CallHelper {
         val p = pending ?: return false
         if (System.currentTimeMillis() > p.until) { pending = null; return false }
         val n = " ${norm(text)} "
+        // Vale cualquier voz, pero sólo una respuesta corta: una frase de la tele con un "no" en el medio no cancela la ayuda.
+        if (n.trim().split(' ').size > 5) return false
         return when {
-            no.containsMatchIn(n) && !Regex("""\bno se\b""").containsMatchIn(n) -> { pending = null; ctx.graph.tts.speak("Bueno, no llamo."); true }
+            no.containsMatchIn(n) && !Regex("""\bno se\b""").containsMatchIn(n) -> { pending = null; say(ctx, "Bueno, no llamo."); true }
             yes.containsMatchIn(n) -> { pending = null; place(ctx, p); true }
             else -> false
         }
     }
 
-    fun place(ctx: Context, p: Pending) {
+    /** Sólo pruebas: en vez de llamar. */
+    @Volatile var fakeCall: ((Pending) -> Unit)? = null
+
+    fun place(ctx: Context, p: Pending, saying: String = "Llamando a ${p.label}.") {
+        fakeCall?.let { it(p); say(ctx, saying); return }
         val uri = Uri.fromParts("tel", p.phone, null)
         val canCall = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         if (canCall && runCatching { ctx.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle()) }.isSuccess) {
-            ctx.graph.tts.speak("Llamando a ${p.label}.")
+            say(ctx, saying)
             return
         }
-        // Sin permiso de llamadas: una notificación que abre el marcador con el número listo.
+        dialNotice(ctx, p)
+        say(ctx, "No tengo permiso para llamar sola. Tocá la notificación para llamar a ${p.label}.")
+    }
+
+    /** Una notificación (y la pantalla, si el teléfono lo permite) con el número listo para llamar. */
+    private fun dialNotice(ctx: Context, p: Pending) {
+        val uri = Uri.fromParts("tel", p.phone, null)
         val pi = PendingIntent.getActivity(ctx, 77, Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         Notifier.post(ctx, Notifier.CH_REMINDER, 4_710, "Llamar a ${p.label}", "Tocá para llamar", contentIntent = pi)
-        ctx.graph.tts.speak("Tocá la notificación para llamar a ${p.label}.")
     }
 }
 

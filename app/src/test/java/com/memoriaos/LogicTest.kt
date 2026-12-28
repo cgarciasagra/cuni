@@ -88,6 +88,11 @@ class LogicTest {
         assertEquals(20L, mins("recordame en 20 minutos sacar la ropa"))
         assertEquals(120L, mins("recordame en dos horas llamar a mamá"))
         assertEquals(30L, mins("en media hora"))
+        assertEquals(90L, mins("recordame en una hora y media apagar el horno")); assertEquals(8L, mins("en ocho minutos"))
+        fun at(t: String) = ldt(parser.parse(t, ref)!!.epochMs).toLocalTime().toString()
+        assertEquals("17:30", at("recordame mañana a las 17 y treinta ir al banco")); assertEquals("20:00", at("recordame mañana a las 8 p.m. llamar"))
+        assertEquals("08:20", at("recordame mañana a las 8 y 20 salir")); assertEquals("18:00", at("alarma para las 6 de la tarde"))
+        assertEquals("09:00", at("recordame mañana a las 9 a.m. la pastilla"))
         assertNull(parser.parse("las llaves están en el cajón", ref))
         assertTrue(VoiceCommands.isReminder("Recordame mañana a las 10 llamar al plomero"))
         assertTrue(!VoiceCommands.isReminder("me acuerdo de cuando éramos chicos"))
@@ -225,9 +230,14 @@ class LogicTest {
         assertTrue(V.parse("Che Cuny, decime la hora", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
         assertEquals(com.memoriaos.nlp.VoiceCommands.Command.StopPerson(null, false), V.parse("listo Cuni.", true))
         assertTrue(V.isOnlyWake("Cuni.")); assertTrue(V.isOnlyWake("¿Kuni?"))
-        // «Cuni» sola (0,6 s) no puede ser "Cuni, ¿qué hora es?"; dicha de verdad (1,1 s o más), sí.
-        assertFalse(V.plausible("Cuni, ¿qué hora es?", 600)); assertFalse(V.plausible("Cuni, ¿qué hora es?", 900))
-        assertTrue(V.plausible("Cuni, ¿qué hora es?", 1_100)); assertTrue(V.plausible("Cuni", 300))
+        // «Cuni» sola (0,6 s) no puede ser "Cuni, ¿qué hora es?"; dicha de verdad (0,8 s o más), sí.
+        assertTrue(V.isOnlyWake("Cuni, Cuni.")); assertTrue(V.isOnlyWake("cuni cuni cuni")); assertTrue(V.isOnlyWake("Hola Cuni")); assertFalse(V.isOnlyWake("Cuni, Cuni, ¿qué hora es?"))
+        for (q in listOf("Cuni, ayuda", "Cuni ayuda.", "Cuni, auxilio", "Cuni Cuni ayuda", "coni ayuda")) assertTrue(q, V.parse(q, true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
+        assertTrue(V.parse("Cuni Cuni, ¿qué hora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
+        for (q in listOf("coni qué hora es", "cumi recordame mañana a las 9 llamar a Juan", "cumi ayuda por favor")) assertTrue(q, V.parse(q, true) != null)
+        for (q in listOf("una que hora es", "nunca que yo sepa", "uno como vos no sabe", "coni vino a casa ayer")) assertNull(q, V.parse(q, true))
+        assertFalse(V.plausible("Cuni, ¿qué hora es?", 600))
+        assertTrue(V.plausible("Cuni, ¿qué hora es?", 900)); assertTrue(V.plausible("Cuni", 300))
         assertEquals(null, V.parse("Coni vino ayer a casa", true))
         assertEquals(null, V.parse("Pusimos la cuna del bebé", true))
         assertTrue(V.parse("Memoriax, ¿qué hora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)   // el nombre anterior sigue andando
@@ -296,5 +306,18 @@ class LogicTest {
         assertEquals("PTT-20261221-WA0003.opus", lines[2].attachment)
         assertEquals("Juan Pérez", com.memoriaos.nlp.MessageParsing.chatNameFromFile("Chat de WhatsApp con Juan Pérez.txt"))
         assertEquals("Carlos", com.memoriaos.nlp.MessageParsing.ownerInExport(lines, "Juan Pérez", emptySet()))
+    }
+
+    // Lo que se escucha de fondo y lo hablado con Cuni: qué pregunta es de qué tipo, y de qué día.
+    @Test fun mediaMemoryQuestions() {
+        val M = com.memoriaos.work.MediaMemory
+        for (q in listOf("¿Qué dijeron en la tele?", "qué escuché ayer", "¿de qué hablaba el video que vi?", "¿qué música sonó anoche?")) assertEquals(q, com.memoriaos.work.MediaMemory.Category.MEDIA, M.wants(q))
+        assertEquals(com.memoriaos.work.MediaMemory.Category.CUNI, M.wants("¿Qué te pregunté ayer?"))
+        assertEquals(com.memoriaos.work.MediaMemory.Category.SELF, M.wants("¿Qué dije cuando hablaba solo?"))
+        for (q in listOf("¿qué hora es?", "¿quién fue Favaloro?", "¿qué me dijo Juan?", "recordame ver el partido")) assertNull(q, M.wants(q))
+        val today = java.time.LocalDate.of(2026, 12, 28)   // lunes
+        assertEquals(java.time.LocalDate.of(2026, 12, 27), M.dayIn("qué escuché anoche en la tele", today))
+        assertEquals(java.time.LocalDate.of(2026, 12, 25), M.dayIn("qué vi el viernes", today))
+        assertEquals(today, M.dayIn("qué dijeron en la tele", today))
     }
 }

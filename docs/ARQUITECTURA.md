@@ -353,3 +353,10 @@ La idea es que la memoria **te encuentre a vos** en el momento justo, en lugar d
 - **La identificación del dueño** se degrada con el teléfono en el bolsillo, con ronquera o con ruido fuerte. Es el principal riesgo de perder charlas: hay que medirlo.
 - **Whisper alucina** con ruido. Para mitigarlo: VAD previo, `no_context`, filtro de frases basura y la Capa 4.
 - **Las fechas relativas** ("el martes") se resuelven contra la hora de inicio de la charla. Todo pasa por confirmación salvo las notas rápidas con fecha.
+
+## Órdenes, memoria de fondo, alarmas y ayuda (0.1.142)
+
+- **Órdenes:** quien dice «Cuni» recibe respuesta; el parecido de la voz sólo decide qué charlas se guardan. Reconoce Google en el teléfono y, si no contesta en 0,9 s, también la nube (Cloudflare, después Groq). Whisper local, sólo sin internet. Las frases sin «Cuni» que pueden ir a la nube tienen tope por minuto y por día.
+- **Memoria de fondo (`MediaMemory`, `BackgroundMemory`):** tele, videos, música, voces de fondo y «hablando solo» van como episodios `MEDIA`; lo hablado con Cuni, como `CUNI`. Sólo texto, sin audio, sin crear personas ni pendientes. La tele se pasa a texto sólo con Wi-Fi, hasta 15 min por hora y 90 por día. Se apaga en Ajustes › Privacidad.
+- **Alarmas:** `setAlarmClock`; se reponen al abrir la app, al reiniciar, si cambia la hora y cada 15 min. Las perdidas con el teléfono apagado suenan al volver (12 h; rutinas, 3 h). Sin atender: repiten 2 veces. Si el volumen de alarma está muy bajo, sube al 60 % mientras suena.
+- **Ayuda:** «Cuni, ayuda» pregunta, acepta el sí o el no de cualquier voz y, si no hay respuesta en 12 s, llama a la persona de confianza. Al 911 nunca se llama sin un sí.

@@ -120,6 +120,8 @@ object AiBrain {
             sb.append("\nFRAGMENTOS DE SUS CHARLAS RELACIONADOS (\"Yo\" es la persona):\n")
             chunks.sortedBy { it.createdAt }.forEach { c -> sb.append("- [").append(at(c.createdAt)).append("] ").append(c.text.replace('\n', ' ').take(300)).append('\n') }
         }
+        // La tele, los videos, la música y lo hablado con Cuni, por día.
+        runCatching { com.memoriaos.work.MediaMemory.context(ctx, text) }.getOrNull()?.let { sb.append('\n').append(it).append('\n') }
         // Lo último que dijo (para "¿qué estaba diciendo?", "¿qué dije hace 5 minutos?").
         val recent = VoiceAssistant.recentLines(30)
         if (recent.isNotEmpty()) {
@@ -165,6 +167,7 @@ Sabés muchísimo de cultura general: personas conocidas, historia, geografía, 
 respondé directamente con lo que sabés, con datos concretos (fechas, edades aproximadas, nombres). Si un dato puede haber cambiado, decí "hasta donde sé".
 Además, Cuni guarda las charlas de la persona: más abajo te paso SÓLO los datos de su vida relacionados con lo que pregunta. Usalos cuando la pregunta
 es sobre SU vida (lo que dijo, hizo, habló con alguien, sus pendientes); si no están, decí con naturalidad que no lo tenés guardado. Nunca inventes recuerdos de su vida.
+Lo que empieza con "[En la tele o un video]" o "[Voces de fondo]" lo ESCUCHÓ cerca, no lo dijo la persona ni se lo dijeron a ella: aclaralo al contestar.
 Es una charla: tené en cuenta lo que se dijo antes. Si te contesta "sí", "dale", "contame más", seguí con el tema anterior sin preguntar de nuevo.
 Si el pedido es una ACCIÓN, no la hagas vos: devolvela en "orden" como UNA frase clara en castellano, SÓLO la acción de LO QUE DICE AHORA
 (las acciones de antes ya están hechas: nunca las repitas ni las vuelvas a nombrar). En "recordame" copiá el cuándo con sus mismas palabras

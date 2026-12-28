@@ -339,7 +339,11 @@ internal fun MainActivity.SettingsScreen() {
 
         item {
             SectionLabel("Privacidad")
+            var bg by remember { mutableStateOf(s.rememberBackground) }
             SettingGroup {
+                SettingRow("Recordar tele, videos y música", "Queda sólo el texto, aparte de tus charlas. Usa Wi-Fi y hasta ${com.memoriaos.work.MediaMemory.DAY_MIN} min por día, para no gastar el cupo de tus charlas",
+                    res = R.drawable.ic_wave, trailing = { Switch(bg, { bg = it; s.rememberBackground = it }) })
+                Divider()
                 SettingRow("Conservar el audio", retentionLabels.first { it.first == retention }.second, vector = Icons.Outlined.Lock, onClick = { dialog = "retention" })
                 Divider()
                 SettingRow("Preguntarme por cada charla", "«¿Conservás el audio de la charla con…?»", vector = Icons.Outlined.Notifications,

@@ -988,6 +988,137 @@ class FullSystemTest {
         com.memoriaos.service.CommandLog.clear()
     }
 
+    // ───────── 21g. Quien dice «Cuni» recibe respuesta, aunque su voz no se reconozca ─────────
+    @Test fun t21g_cuni_con_cualquier_voz() = runBlocking {
+        val log = com.memoriaos.service.CommandLog
+        val acts = java.util.Collections.synchronizedList(mutableListOf<com.memoriaos.nlp.VoiceCommands.Command>())
+        val said = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val d = VoiceCommandDetector(ctx, onCommand = { t, _ -> said += t }, onAction = { acts += it }, onUtterance = { said += it })
+        val t0 = System.currentTimeMillis()
+        d.audioClock = { System.currentTimeMillis() - t0 }
+        var google: suspend () -> String? = { null }; var cloud: String? = null; var cloudCalls = 0
+        d.fakeGoogle = { google() }
+        d.fakeCloud = { cloudCalls++; kotlinx.coroutines.delay(400); cloud }
+        fun clear() { acts.clear(); said.clear(); log.clear(); cloudCalls = 0 }
+        fun ask() = acts.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Ask>()
+        fun piece(ms: Int, sim: Float, mine: Boolean = false) {
+            val end = System.currentTimeMillis() - t0 - 320
+            d.offer(com.memoriaos.audio.SpeechSegment(end - ms, end, FloatArray(ms * 16) { 0.3f }, 0f, 0.9f, sim, mine, 0.1f))
+        }
+        // Google no responde y la voz no se reconoce: lo entiende la nube, no el Whisper lento.
+        cloud = "Cuni, ¿qué hora es?"
+        piece(2_000, 0.10f); kotlinx.coroutines.delay(4_000)
+        val a = log.entries.value.firstOrNull()
+        check("voz_no_reconocida_recibe_respuesta", ask().size == 1 && a != null && a.outcome.contains("nube") && a.sttMs < 2_500, "$a")
+        // Google colgado: no se lo espera.
+        clear(); google = { kotlinx.coroutines.delay(20_000); null }
+        piece(2_000, 0.33f); kotlinx.coroutines.delay(5_000)
+        val b = log.entries.value.firstOrNull()
+        check("google_colgado_no_demora", ask().size == 1 && b != null && b.sttMs < 2_500, "$b")
+        // «Cuni Cuni» → "Te escucho", y lo que sigue es el pedido, sea de quien sea la voz.
+        clear(); google = { "cuni cuni" }
+        piece(900, 0.05f); kotlinx.coroutines.delay(3_500)
+        val c = log.entries.value.firstOrNull()
+        check("cuni_cuni_te_escucho", c?.outcome?.startsWith("Te escucho") == true && acts.isEmpty() && d.awaiting, "$c")
+        clear(); google = { "qué hora es" }
+        piece(1_500, 0.05f); kotlinx.coroutines.delay(3_500)
+        check("despues_de_te_escucho_vale_cualquier_voz", ask().size == 1 && !d.awaiting, "$acts ${log.entries.value.firstOrNull()}")
+        // Otra voz sin «Cuni»: ni responde ni guarda lo que dijo.
+        clear(); google = { "mirá lo que pasó ayer en la cancha" }
+        piece(2_500, 0.10f); kotlinx.coroutines.delay(3_500)
+        check("otra_voz_sin_cuni_nada", acts.isEmpty() && said.isEmpty() && cloudCalls == 0 && !d.awaiting && log.entries.value.none { it.text.contains("cancha") }, "$acts $said nube=$cloudCalls")
+        d.close(); log.clear()
+
+        // La cascada real con una huella que NO reconoce la voz: diez preguntas seguidas tienen que llegar todas
+        // (antes, a la quinta la voz pasaba por "tele de fondo").
+        val real = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        val stranger = OwnerVoiceAnchor(SpeakerEmbedder.l2(FloatArray(real.embedding.size) { if (it % 2 == 0) 1f else -1f }), 0.52f)
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad); val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val got = mutableListOf<Long>()
+        val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, stranger, LoudspeakerDetector(), { false },
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, { got += it.endMs })
+        p.wakeOnlyCandidates = true
+        val f = FloatArray(FRAME_SAMPLES)
+        fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+        var reached = 0
+        repeat(20) { val n = got.size; feed(audio("sim/cuni_hora.wav")); feed(FloatArray(24_000)); if (got.size > n) reached++ }
+        p.flush(); vad.close(); emb.close()
+        check("veinte_preguntas_seguidas_llegan", reached == 20 && p.stats.keptSegments == 0, "$reached de 20, tele=${p.stats.tvOn} guardadas=${p.stats.keptSegments}")
+    }
+
+    // ───────── 21h. Recordar todo (por tipo), alarmas que no se pierden y ayuda aunque no contestes ─────────
+    @Test fun t21h_memoria_alarmas_y_ayuda() = runBlocking {
+        val M = com.memoriaos.work.MediaMemory
+        fun kinds(id: Long) = runBlocking { g.db.episodes().byId(id) }?.let { M.category(it) to M.title(it) }
+        // La cascada real: la tele sola va a la memoria de fondo y no a las charlas.
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad); val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val got = java.util.Collections.synchronizedList(mutableListOf<AudioFilterPipeline.Heard>())
+        val bg = com.memoriaos.work.BackgroundMemory(ctx); bg.fakeStt = { "El noticiero dijo que mañana llueve en Bariloche y te llamo a las 9" }
+        val ids0 = g.db.episodes().allIds().toSet()
+        val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, OwnerVoiceAnchor.load(g.models.ownerAnchor)!!, LoudspeakerDetector(), { false },
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, {})
+        p.onBackground = { seg, k -> got += k; bg.offer(seg, k) }
+        val f = FloatArray(FRAME_SAMPLES)
+        fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+        repeat(4) { feed(audio("sim/tv_only.wav")); feed(FloatArray(12_000)) }
+        p.flush(); vad.close(); emb.close(); bg.close(); Thread.sleep(3_000)
+        val new = (g.db.episodes().allIds().toSet() - ids0).toList()
+        check("tele_va_a_memoria_aparte", got.isNotEmpty() && p.stats.episodes == 0 && new.isNotEmpty() && new.all { kinds(it)?.first == M.Category.MEDIA }, "$got ${new.map(::kinds)}")
+        check("tele_no_crea_pendientes", new.all { g.db.actionItems().forEpisode(it).isEmpty() })
+        check("tele_se_encuentra", g.queryEngine.retrieve("¿qué pasa en Bariloche?").any { it.text.startsWith("[") && it.text.contains("Bariloche") })
+        val tele = com.memoriaos.query.Assistant.answer(ctx, "¿Qué dijeron en la tele?").spokenText
+        check("pregunta_por_la_tele", tele.contains("Bariloche"), tele)
+        // Música, hablando solo y lo hablado con Cuni.
+        val now = System.currentTimeMillis()
+        val mus = M.heard(ctx, AudioFilterPipeline.Heard.MUSIC, now - 60_000, now - 30_000, null)
+        val mus2 = M.heard(ctx, AudioFilterPipeline.Heard.MUSIC, now - 30_000, now, null)
+        val solo = M.heard(ctx, AudioFilterPipeline.Heard.SELF, now - 60_000, now, "Tengo que cambiar la lamparita del garaje")
+        check("musica_y_hablando_solo", mus == mus2 && kinds(mus) == (M.Category.MEDIA to "Música") && kinds(solo)?.first == M.Category.SELF, "${kinds(mus)} ${kinds(solo)}")
+        M.talkedWithCuni(ctx, "¿Quién inventó la birome?", "La inventó Ladislao Biro en Argentina.")
+        val cuni = com.memoriaos.query.Assistant.answer(ctx, "¿Qué te pregunté hoy?").spokenText
+        check("recuerda_lo_hablado_con_cuni", cuni.contains("birome", true), cuni)
+        check("la_ultima_charla_no_es_la_tele", g.db.episodes().latestConversation()?.sourceType !in setOf("MEDIA", "CUNI"))
+
+        // Recordatorio sólo con hora: queda confirmado y con alarma de despertador.
+        val n = g.episodes.createQuickNote("Recordame a las 5 de la tarde tomar la presión")
+        TestListenableWorkerBuilder<ProcessEpisodeWorker>(ctx).setInputData(workDataOf("episode_id" to n)).build().doWork()
+        val item = g.db.actionItems().forEpisode(n).first()
+        check("solo_hora_queda_con_alarma", item.dueAt != null && item.status in setOf(ActionStatus.CONFIRMED.name, ActionStatus.SENT_TO_CALENDAR.name) &&
+            ctx.getSystemService(android.app.AlarmManager::class.java).nextAlarmClock != null, item)
+        // La hora pasó con el teléfono apagado: suena al volver, una sola vez.
+        val prefs = ctx.getSharedPreferences("alarms", Context.MODE_PRIVATE)
+        val due = System.currentTimeMillis() - 5 * 60_000
+        prefs.edit().putLong("since", due - 1_000).commit()
+        g.db.actionItems().setDue(item.id, due)
+        com.memoriaos.work.ReminderScheduler.rescheduleAll(ctx)
+        var w = 0; while (com.memoriaos.work.AlarmRingService.ringingItem != item.id && w < 40_000) { Thread.sleep(500); w += 500 }
+        check("alarma_perdida_suena_al_volver", com.memoriaos.work.AlarmRingService.ringingItem == item.id && prefs.getLong("f${item.id}", 0) == due, "a los $w ms")
+        com.memoriaos.work.AlarmRingService.silence(ctx); Thread.sleep(1_500)
+        com.memoriaos.work.ReminderScheduler.rescheduleAll(ctx); Thread.sleep(14_000)
+        check("alarma_perdida_no_se_repite", com.memoriaos.work.AlarmRingService.ringingItem != item.id)
+        com.memoriaos.work.AlarmActionReceiver.act(ctx, item.id, snooze = false)
+
+        // "Ayuda" sin respuesta: llama igual a la persona de confianza. Al 911, nunca sin un sí.
+        val C = com.memoriaos.work.CallHelper
+        val calls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        C.fakeCall = { calls += it.phone }; C.autoCallMs = 2_000
+        g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
+        check("ayuda_espera_cualquier_voz", com.memoriaos.query.VoiceAssistant.expectsReply())
+        C.onReply(ctx, "en el partido de ayer no hubo ningún gol")
+        w = 0; while (calls.isEmpty() && w < 40_000) { Thread.sleep(500); w += 500 }
+        check("ayuda_sin_respuesta_llama_igual", calls.toList() == listOf("1155550000") && C.pending == null, "$calls a los $w ms")
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
+        val si = com.memoriaos.query.Assistant.answer(ctx, "Sí").spokenText
+        check("ayuda_con_si_llama", calls.size == 2 && si.contains("Laura"), si)
+        g.settings.trustedName = ""; g.settings.trustedPhone = ""
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
+        w = 0; while (C.pending != null && w < 40_000) { Thread.sleep(500); w += 500 }
+        Thread.sleep(1_000)
+        check("al_911_nunca_sin_un_si", calls.size == 2 && C.lastSaid.contains("911"), "$calls ${C.lastSaid}")
+        C.fakeCall = null; C.autoCallMs = 12_000
+    }
+
     @Test fun t22_rendimiento() {
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         qa("INFO memoria_total_pss=${mi.totalPss / 1024} MB")

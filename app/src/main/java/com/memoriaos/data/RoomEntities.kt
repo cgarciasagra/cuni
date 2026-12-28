@@ -20,7 +20,8 @@ import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 
 // ───────────────────────── Enums (guardados como TEXT) ─────────────────────────
-enum class SourceType { AMBIENT, QUICK_NOTE, FORCED, MESSAGES }
+/** MEDIA = lo escuchado de fondo (tele, video, música) o cuando hablabas solo; CUNI = lo hablado con Cuni. */
+enum class SourceType { AMBIENT, QUICK_NOTE, FORCED, MESSAGES, MEDIA, CUNI }
 enum class KeepDecision { PENDING, KEEP, DISCARD, EXPIRED }
 enum class ProcessingStatus { RECORDING, RECORDED, TRANSCRIBING, DONE }
 enum class Confidence { ALTA, MEDIA, BAJA }
@@ -238,8 +239,8 @@ interface EpisodeDao {
     @Query("SELECT id FROM episodes WHERE started_at BETWEEN :from AND :to") suspend fun idsInRange(from: Long, to: Long): List<Long>
     @Query("DELETE FROM episodes WHERE id IN (:ids)") suspend fun deleteIds(ids: List<Long>)
     @Query("SELECT * FROM episodes ORDER BY started_at DESC LIMIT :limit") fun observeRecent(limit: Int): Flow<List<EpisodeEntity>>
-    @Query("SELECT * FROM episodes WHERE source_type NOT IN ('QUICK_NOTE','MESSAGES') ORDER BY started_at DESC LIMIT 1") suspend fun latestConversation(): EpisodeEntity?
-    @Query("SELECT * FROM episodes WHERE keep_decision = 'KEEP' AND source_type NOT IN ('QUICK_NOTE','MESSAGES') ORDER BY started_at DESC LIMIT :limit")
+    @Query("SELECT * FROM episodes WHERE source_type NOT IN ('QUICK_NOTE','MESSAGES','MEDIA','CUNI') ORDER BY started_at DESC LIMIT 1") suspend fun latestConversation(): EpisodeEntity?
+    @Query("SELECT * FROM episodes WHERE keep_decision = 'KEEP' AND source_type NOT IN ('QUICK_NOTE','MESSAGES','MEDIA','CUNI') ORDER BY started_at DESC LIMIT :limit")
     suspend fun latestKept(limit: Int): List<EpisodeEntity>
 }
 

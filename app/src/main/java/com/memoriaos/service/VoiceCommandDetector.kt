@@ -18,8 +18,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * "Recordame…" con la voz del dueño, en el momento.
- * Sólo mira segmentos CORTOS (1–10 s) que la Capa 2 ya identificó como tu voz: nunca la de otros ni la TV.
- * Los transcribe con Whisper tiny residente (2 hilos, ~0.5–1.5 s por frase en gama media) en un hilo aparte;
+ * Mira segmentos CORTOS. Con tu voz reconocida vale cualquier orden; con una voz que no se reconoce, sólo si dice «Cuni»
+ * (o si contesta a "Te escucho"). Los entiende Google en el teléfono o la nube, lo que conteste antes; sin internet, Whisper.
  * si está ocupado, descarta la frase MÁS VIEJA en espera (la última puede ser el "recordame") en vez de acumular trabajo (la captura nunca se frena).
  * El modelo se carga recién la primera vez que hace falta y se libera al cerrar la captura.
  */
@@ -45,7 +45,12 @@ class VoiceCommandDetector(
     @Volatile private var lastSpeechWall = 0L
     private val wakeTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { Thread(it, "wake-window").apply { isDaemon = true } }
 
-    /** "Te escucho, Carlos, decime." si sabe tu nombre. */
+    /** Cuni preguntó algo ("¿Llamo a Laura?") y espera la respuesta, sin «Cuni» y de cualquier voz. */
+    @Volatile var expectsReply: () -> Boolean = { false }
+    /** Se dijo "Te escucho" y se espera el pedido. */
+    val awaiting: Boolean get() = expectsReply() || inWake(System.currentTimeMillis() - 4_000)   // 4 s más: la frase pudo empezar a tiempo y terminar después
+
+    /** "No te entendí, Carlos, ¿me lo repetís?" si sabe tu nombre. */
     private fun withName(a: String, b: String): String = ctx.graph.settings.ownerName.takeIf { it.isNotBlank() }?.let { "$a, $it, $b" } ?: "$a, $b"
 
     private fun inWake(startWall: Long) = wakeOpenUntil != 0L && startWall <= wakeOpenUntil
@@ -55,7 +60,7 @@ class VoiceCommandDetector(
     private fun openWake(say: String) {
         val opened = System.currentTimeMillis()
         wakeOpenUntil = opened + 12_000
-        ctx.graph.tts.speak(say, cooldownMs = 500)
+        ctx.graph.tts.speak(say, cooldownMs = 250)
         wakeTimer.schedule({
             val busy = exec.activeCount > 0 || exec.queue.isNotEmpty()
             if (busy) { /* todavía transcribiendo tu pedido: no se interrumpe */ }
@@ -104,20 +109,99 @@ class VoiceCommandDetector(
 
     /** Sólo pruebas: reemplaza al reconocedor de Google (el emulador no lo tiene). */
     @Volatile var fakeGoogle: (suspend (FloatArray) -> String?)? = null
-    private suspend fun google(pcm: FloatArray): String? = fakeGoogle?.invoke(pcm) ?: if (fakeGoogle != null) null else GoogleStt.transcribe(ctx, pcm)
+    /** Sólo pruebas: reemplaza a la nube. */
+    @Volatile var fakeCloud: (suspend (FloatArray) -> String?)? = null
+    private suspend fun google(pcm: FloatArray): String? =
+        runCatching { fakeGoogle.let { f -> if (f != null) f(pcm) else GoogleStt.transcribe(ctx, pcm) } }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+
+    // ── La nube entiende el pedido cuando Google no responde (antes: Whisper en el teléfono, ~20 s en gama media). ──
+    /** Tope de frases que pueden viajar sin que se haya dicho "Te escucho": no se manda toda la charla ni se gasta el cupo. */
+    private class Budget(val perMinute: Int, val perDay: Int) {
+        private val used = ArrayDeque<Long>()
+        @Synchronized fun take(): Boolean {
+            val now = System.currentTimeMillis()
+            while (used.isNotEmpty() && now - used.first() > 86_400_000L) used.removeFirst()
+            if (used.size >= perDay || used.count { now - it < 60_000 } >= perMinute) return false
+            used.addLast(now); return true
+        }
+    }
+    private val likely = Budget(10, 300)
+    private val doubtful = Budget(4, 100)
+    private val groqOrders = Budget(5, 30)      // Groq da 100 pedidos por día y las charlas los necesitan
+    /** ¿Esta frase puede ir a la nube? Después de "Te escucho", siempre; si no, sólo con «transcribir por internet» elegido. */
+    private fun mayUseCloud(speechMs: Long, sure: Boolean): Boolean = cloudReady() && (awaiting ||
+        ((fakeCloud != null || ctx.graph.settings.sttEngine == "CLOUD") && speechMs <= 8_000 && (if (sure) likely else doubtful).take()))
+    private fun cloudReady(): Boolean {
+        if (fakeCloud != null) return true
+        val g = ctx.graph
+        return SttFactory.online(ctx) && ((g.settings.cloudflareAccountId.isNotBlank() && g.secrets.has(SttFactory.TOKEN_KEY)) || SttFactory.groqReady(g.settings, g.secrets))
+    }
+
+    /** Cloudflare primero (no cuenta pedidos); si falla, Groq. null = nada confiable. */
+    private suspend fun cloud(pcm: FloatArray, speechMs: Long): String? {
+        val g = ctx.graph
+        fun ok(t: String?) = t?.trim()?.takeIf { it.isNotBlank() && !it.contains("mamá, Juan, pastilla", true) &&
+            (VoiceCommands.isOnlyWake(it) || !VoiceCommands.looksLikePromptEcho(it)) && VoiceCommands.plausible(it, speechMs) }
+        // En su propia tarea: una conexión trabada no se puede cortar, pero sí dejar de esperarla.
+        fun start(block: suspend () -> String?) = aheadScope.async(kotlinx.coroutines.Dispatchers.IO) { runCatching { ok(block()) }.getOrNull() }
+        fakeCloud?.let { f -> return kotlinx.coroutines.withTimeoutOrNull(CLOUD_MS) { start { f(pcm) }.await() } }
+        val token = if (g.settings.cloudflareAccountId.isNotBlank()) g.secrets.get(SttFactory.TOKEN_KEY) else null
+        val first = token?.let { t -> start { CloudflareStt(g.settings.cloudflareAccountId, t, CLOUD_PROMPT, CLOUD_MS.toInt()).transcribe(pcm) } }
+        first?.let { c -> kotlinx.coroutines.withTimeoutOrNull(CLOUD_FIRST_MS) { c.await() }?.let { return it } }
+        val key = if (SttFactory.groqReady(g.settings, g.secrets) && groqOrders.take()) g.secrets.get(SttFactory.GROQ_KEY) else null
+        val second = key?.let { k -> start { com.memoriaos.stt.GroqStt(k, onQuota = g.settings::setGroqRequests).transcribe(pcm) } }
+        return kotlinx.coroutines.withTimeoutOrNull(CLOUD_MS - CLOUD_FIRST_MS + 500) { second?.await() ?: first?.await() }
+    }
+
+    private class Heard(val text: String, val engine: String)
+
+    /**
+     * Entiende la frase lo antes posible: Google en el teléfono y, si en 0,9 s no contestó, también la nube; vale la primera
+     * que responda bien. [sure] = probablemente es un pedido (tu voz, o después de "Te escucho"). Si no, la nube se usa sólo
+     * cuando Google falla, y con tope. null = no se pudo (sin nube: sigue Whisper en el teléfono).
+     */
+    private suspend fun hear(pcm: FloatArray, speechMs: Long, sure: Boolean): Heard? {
+        val googleOn = fakeGoogle != null || GoogleStt.usable() || GoogleStt.state == GoogleStt.State.UNKNOWN
+        fun good(t: String?) = t != null && t.split(Regex("\\s+")).size >= (speechMs / 1_000.0 - 1.0) * 0.8
+        val local = if (googleOn) aheadScope.async { google(pcm) } else null
+        try {
+            var late: String? = null
+            if (local != null) {
+                val cloudOk = sure && cloudReady()
+                val quick = if (cloudOk) kotlinx.coroutines.withTimeoutOrNull(HEDGE_MS) { arrayOf(local.await()) } else arrayOf(local.await())
+                if (quick != null) { late = quick[0]; if (good(late)) return Heard(late!!, "Google") }
+            }
+            if (!mayUseCloud(speechMs, sure))
+                return (late ?: local?.await())?.let { Heard(it, "Google") }
+            val net = aheadScope.async { cloud(pcm, speechMs) }
+            try {
+                if (local == null || local.isCompleted) return net.await()?.let { Heard(it, "nube") } ?: late?.let { Heard(it, "Google") }
+                val first = kotlinx.coroutines.selects.select<Heard?> {
+                    local.onAwait { t -> if (good(t)) Heard(t!!, "Google") else null }
+                    net.onAwait { t -> t?.let { Heard(it, "nube") } }
+                }
+                return first ?: net.await()?.let { Heard(it, "nube") } ?: local.await()?.let { Heard(it, "Google") }
+            } finally { net.cancel() }
+        } finally { local?.cancel() }
+    }
 
     // ── Adelanto: apenas hacés una pausa se empieza a reconocer, mientras se espera si seguís hablando. ──
-    private class Ahead(val pieces: Int, val endMs: Long, val text: kotlinx.coroutines.Deferred<String?>)
+    private class Ahead(val pieces: Int, val endMs: Long, val text: kotlinx.coroutines.Deferred<Heard?>)
     private val aheadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     private var ahead: Ahead? = null
 
     private fun startAhead() {
         ahead?.text?.cancel(); ahead = null
-        if ((fakeGoogle == null && !GoogleStt.usable()) || buf.none { it.trusted }) return
+        if (!sure(buf)) return
         com.memoriaos.query.Gemini.warm(ctx)
-        val pcm = padShort(normalizeGain(joined()))
-        ahead = Ahead(buf.size, buf.last().endMs, aheadScope.async { runCatching { google(pcm) }.getOrNull() })
+        val x = joined()
+        val pcm = padShort(normalizeGain(x))
+        ahead = Ahead(buf.size, buf.last().endMs, aheadScope.async { runCatching { hear(pcm, x.size / 16L, true) }.getOrNull() })
     }
+
+    /** Probablemente es un pedido: tu voz, algo que se le parece, o lo que sigue a "Te escucho". */
+    private fun sure(b: List<SpeechSegment>) = b.any { it.trusted } || awaiting || b.any { it.ownerSim >= 0.28f }
 
     /** Los pedazos en espera, con 0,3 s de silencio entre uno y otro. */
     private fun joined(): FloatArray {
@@ -188,17 +272,19 @@ class VoiceCommandDetector(
         val at = buf.first().startMs
         val trusted = buf.any { it.trusted }
         val sim = buf.maxOf { it.ownerSim }
+        val sure = sure(buf)
+        val allMine = buf.all { it.trusted || it.durationMs <= 1_300 }
         trace?.invoke("transcribo ${buf.size} pedazo(s), ${samples.size / 16} ms")
         awaitingFrom = null
         buf.clear()
         // Una frase de voz dudosa no le quita el lugar a una tuya: si el detector está ocupado, se descarta.
-        if (!trusted && (exec.activeCount > 0 || exec.queue.isNotEmpty())) { trace?.invoke("dudosa y ocupado: descarto"); return }
+        if (!sure && (exec.activeCount > 0 || exec.queue.isNotEmpty())) { trace?.invoke("dudosa y ocupado: descarto"); return }
         val endedAt = System.currentTimeMillis()
-        exec.execute { handle(samples, at, trusted, sim, endedAt, pre?.text, waited) }
+        exec.execute { handle(samples, at, trusted, sim, endedAt, pre?.text, waited, sure, allMine) }
     }
 
     private fun handle(samples: FloatArray, at: Long, trusted: Boolean = true, sim: Float = 1f, endedAt: Long = System.currentTimeMillis(),
-                       ahead: kotlinx.coroutines.Deferred<String?>? = null, waited: Long = 0L) {
+                       ahead: kotlinx.coroutines.Deferred<Heard?>? = null, waited: Long = 0L, sure: Boolean = trusted, allMine: Boolean = trusted) {
         val g = ctx.graph
         // Modelo base: con la pista de vocabulario reconoce "recordame" sin inventar comandos (medido con
         // frases positivas y negativas). Tiny queda de respaldo y SIN pista, porque con pista alucina el comando.
@@ -206,18 +292,12 @@ class VoiceCommandDetector(
         // de silencio: medido con el reconocedor, sin eso devuelve NADA; con eso entiende "¡Cuni!".
         val pcm = padShort(normalizeGain(samples))
         val shortPhrase = samples.size < 16_000 * 1.2
-        // 1º el reconocedor de Google del teléfono (preciso, rápido y sin internet); si no está, Whisper.
-        var engine = "Google"
-        var text = runCatching { runBlocking { if (ahead != null) ahead.await() else google(pcm) } }.getOrNull().orEmpty()
-        // Control: si Google devolvió muy pocas palabras para lo que duró la frase (cortó en una pausa), se usa Whisper.
-        val audioSec = pcm.size / 16_000f
-        if (text.isNotBlank() && audioSec > 2.5f && text.trim().split(Regex("\\s+")).size < audioSec * 0.8f) {
-            trace?.invoke("Google entendió poco («$text» en ${"%.1f".format(audioSec)} s): pruebo Whisper")
-            val s0 = ensureLoaded()
-            val w = s0?.let { runCatching { runBlocking { it.transcribeBatch(listOf(pcm), if (usingBase) PROMPT else null).firstOrNull().orEmpty() } }.getOrDefault("") }.orEmpty()
-            if (w.trim().split(Regex("\\s+")).size > text.trim().split(Regex("\\s+")).size + 1) { text = w; engine = "Whisper" }
-        }
-        if (text.isBlank()) {
+        // 1º Google en el teléfono y la nube (la que conteste antes); sin internet, Whisper.
+        val got = runCatching { runBlocking { if (ahead != null) ahead.await() else hear(pcm, samples.size / 16L, sure) } }.getOrNull()
+        var engine = got?.engine ?: "Google"
+        var text = got?.text.orEmpty()
+        // Con internet no se usa el Whisper del teléfono: tardaba ~20 s y entendía peor.
+        if (text.isBlank() && !cloudReady()) {
             engine = "Whisper"
             val s = ensureLoaded() ?: return
             val prompt = if (usingBase) PROMPT else null
@@ -230,44 +310,47 @@ class VoiceCommandDetector(
         }
         // Cuándo EMPEZASTE a decir la frase (no cuándo terminó de transcribirse): en un teléfono lento no se pierde.
         val startWall = endedAt - samples.size / 16L - MAX_GAP_MS
-        // Segunda pasada precisa: si parece una orden ("Cuni…", algo parecido, o justo después de "Te escucho"),
-        // el MISMO audio se reconoce con Whisper Large de Cloudflare (si lo cargaste y hay internet). Sólo viajan las órdenes.
-        var precise = false
-        // «Cuni» sola ya está entendida: no hay nada que afinar (y la nube le inventaba un pedido).
-        val onlyWake = VoiceCommands.isOnlyWake(text) || (shortPhrase && VoiceCommands.soundsLikeWake(text))
-        if (!onlyWake && engine == "Whisper" && text.isNotBlank() && (VoiceCommands.mentionsWake(text) || VoiceCommands.maybeWake(text) || inWake(startWall)) &&
-            g.settings.cloudflareAccountId.isNotBlank() && g.secrets.has(SttFactory.TOKEN_KEY) && SttFactory.online(ctx)) {
-            val better = runCatching {
-                runBlocking { kotlinx.coroutines.withTimeoutOrNull(4_500) {
-                    g.secrets.get(SttFactory.TOKEN_KEY)?.let { CloudflareStt(g.settings.cloudflareAccountId, it, CLOUD_PROMPT, 4_500).transcribe(pcm) }
-                } }
-            }.getOrNull()?.trim()
-            if (!better.isNullOrBlank() && !VoiceCommands.looksLikePromptEcho(better) && VoiceCommands.plausible(better, samples.size / 16L)) { trace?.invoke("precisa: «$text» → «$better»"); text = better; precise = true }
+        text = VoiceCommands.collapseWake(text)
+        // Google escribió algo parecido a «Cuni» pero no se entiende el pedido: que lo confirme la nube.
+        if (engine == "Google" && text.isNotBlank() && !VoiceCommands.isOnlyWake(text) && !(shortPhrase && VoiceCommands.soundsLikeWake(text)) &&
+            (VoiceCommands.mentionsWake(text) || VoiceCommands.maybeWake(text)) && VoiceCommands.parse(text, true) == null && mayUseCloud(samples.size / 16L, true)) {
+            runCatching { runBlocking { cloud(pcm, samples.size / 16L) } }.getOrNull()?.let { trace?.invoke("precisa: «$text» → «$it»"); text = VoiceCommands.collapseWake(it); engine = "nube" }
         }
         val sttMs = System.currentTimeMillis() - endedAt
         val audioMs = samples.size / 16L
         fun log(t: String, outcome: String) = CommandLog.add(CommandLog.Entry(0, System.currentTimeMillis(), audioMs, sim, trusted, t,
-            outcome + (if (precise) " · reconocido con Cloudflare" else " · $engine"), sttMs, endedAtWall = endedAt, waitMs = waited))
-        if (text.isBlank() || VoiceCommands.looksLikePromptEcho(text)) { trace?.invoke("no entendí nada"); if (trusted) log("(no se entendió)", "Nada"); return }
+            outcome + " · $engine" + (if (engine != "Google") GoogleStt.lastError?.let { " (Google: $it)" }.orEmpty() else ""), sttMs, endedAtWall = endedAt, waitMs = waited))
+        // El final del propio "Te escucho" que alcanzó a entrar por el micrófono no es un pedido.
+        if (inWake(startWall) && Regex("(te )?escucho").matches(com.memoriaos.nlp.TextNorm.normalize(text).replace(Regex("[^a-z ]"), "").trim())) { trace?.invoke("eco propio"); return }
+        if (text.isBlank() || (!VoiceCommands.isOnlyWake(text) && VoiceCommands.looksLikePromptEcho(text))) {
+            trace?.invoke("no entendí nada")
+            if (sure) log("(no se entendió)", "Nada")
+            // Esperaba tu pedido y no se entendió: se pide de nuevo ya, sin hacerte esperar 20 s.
+            if (inWake(startWall) && !wakeRetried) { openWake(withName("No te entendí", "¿me lo repetís?")); wakeRetried = true }
+            return
+        }
         val requireWake = g.settings.requireWakeWord || !trusted
+        val expects = expectsReply()
         var cmd = VoiceCommands.parse(text, requireWake)
         // "Cuni" sola: "Te escucho" y lo próximo que digas (8 s) va como pedido, sin repetir la palabra.
         // Una sola palabra corta que SUENA como "Cuni" ("con mi", "Kuni") también vale: equivocarse sólo cuesta un "te escucho".
         if (VoiceCommands.isOnlyWake(text) || (shortPhrase && VoiceCommands.soundsLikeWake(text))) {
             log(text, "Te escucho: esperando el pedido")
-            openWake(withName("Te escucho", "decime."))
+            openWake("Te escucho.")
             return
         }
-        if (cmd == null && trusted && inWake(startWall)) {
-            closeWake()
-            cmd = VoiceCommands.parse("Cuni, $text", true)
+        if (inWake(startWall)) {
+            // Después de "Te escucho", lo que se diga es el pedido, sea de quien sea la voz.
+            if (cmd == null) cmd = VoiceCommands.parse("Cuni, $text", true)
+            if (cmd != null) closeWake()
+            else if (!wakeRetried) { log(text, "No entendí el pedido"); openWake(withName("No te entendí", "¿me lo repetís?")); wakeRetried = true; return }
+            else closeWake()
         }
         trace?.invoke("entendí «$text» → ${cmd?.javaClass?.simpleName ?: "nada"} (${sttMs} ms)")
         if (!trusted) {
             // Voz que no es segura que sea la tuya: sólo una orden con «Cuni». Del resto no se guarda nada.
-            if (VoiceCommands.isOnlyWake(text) || (shortPhrase && VoiceCommands.soundsLikeWake(text))) { log(text, "Te escucho · voz dudosa"); openWake(withName("Te escucho", "decime.")); return }
-            if (cmd == null && inWake(startWall)) { closeWake(); cmd = VoiceCommands.parse("Cuni, $text", true) }
             if (cmd == null && VoiceCommands.mentionsWake(text)) { log(text, "Dijo «Cuni» pero no entendí · voz dudosa"); openWake(withName("No te entendí", "¿me lo repetís?")); return }
+            if (cmd == null && expects) { log(text, "Respuesta a lo que preguntó Cuni"); utter(text, at); return }
             if (cmd == null) { log("(otra voz o voz dudosa)", "Ignorada: no dijo «Cuni»"); return }
             log(text, outcomeOf(cmd) + " · voz dudosa")
             if (cmd is VoiceCommands.Command.Reminder) onCommand(cmd.text, at) else onAction(cmd)
@@ -281,7 +364,7 @@ class VoiceCommandDetector(
         log(text, cmd?.let(::outcomeOf) ?: "Sin «Cuni»: no es una orden")
         when (cmd) {
             is VoiceCommands.Command.Reminder -> onCommand(cmd.text, at)
-            null -> utter(text, at)
+            null -> if (allMine || expects) utter(text, at)
             // Ya se ejecutó como orden: sólo queda en "lo último que dijiste" (nunca se procesa dos veces).
             else -> { onAction(cmd); com.memoriaos.query.VoiceAssistant.noteOwner(text, at) }
         }
@@ -301,6 +384,9 @@ class VoiceCommandDetector(
         const val MAX_GAP_MS = 800L
         const val WAIT_MS = 200L
         const val POLL_MS = 80L
+        const val HEDGE_MS = 900L
+        const val CLOUD_MS = 4_000L
+        const val CLOUD_FIRST_MS = 1_800L
         const val MAX_SAMPLES = 15 * 16_000
         // Sólo vocabulario, sin frases completas: con audios cortos el modelo las repetía como si las hubieras dicho.
         const val CLOUD_PROMPT = "Cuni, recordame, acordate, WhatsApp, mamá, Juan, pastilla, resumen."

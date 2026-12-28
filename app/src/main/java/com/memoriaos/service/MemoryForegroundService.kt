@@ -308,6 +308,10 @@ class MemoryForegroundService : LifecycleService() {
             onOwnerSegment = { commands.offer(it) },
         )
         p.wakeOnlyCandidates = g.settings.requireWakeWord
+        commands.expectsReply = { com.memoriaos.query.VoiceAssistant.expectsReply() }
+        p.acceptAnyVoice = { commands.awaiting }
+        val media = com.memoriaos.work.BackgroundMemory(this)
+        p.onBackground = { seg, kind -> media.offer(seg, kind) }
         p.tv.knownVoices = runCatching {
             g.db.persons().all().filter { it.relationship != "self" }.mapNotNull { x -> x.voiceEmbeddingRef?.let { com.memoriaos.work.PersonVoices.load(java.io.File(it)) } }
                 .filter { com.memoriaos.work.PersonVoices.cosine(it, anchor.embedding) < anchor.threshold }
@@ -344,6 +348,7 @@ class MemoryForegroundService : LifecycleService() {
         } finally {
             p.flush()
             commands.close()
+            media.close()
             recorder.close()
             pre.close()
             pipeline = null

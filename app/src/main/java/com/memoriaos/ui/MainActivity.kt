@@ -406,7 +406,7 @@ class MainActivity : ComponentActivity() {
         val startOfDay = remember {
             Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }.timeInMillis
         }
-        val today = kept.count { it.startedAt >= startOfDay && it.sourceType != com.memoriaos.data.SourceType.MESSAGES.name }
+        val today = kept.count { it.startedAt >= startOfDay && it.sourceType !in setOf("MESSAGES", "MEDIA", "CUNI") }
         val filtered = ui.stats?.let { it.droppedMusic + it.droppedLoudspeaker + it.droppedNoOwner + it.droppedTv + it.droppedPhone } ?: 0
 
         LazyColumn(contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 28.dp),
@@ -691,7 +691,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LastActivityCard() {
         val recent by graph.db.episodes().observeRecent(4).collectAsState(initial = emptyList())
-        val ep = recent.firstOrNull { it.sourceType != com.memoriaos.data.SourceType.QUICK_NOTE.name && it.sourceType != com.memoriaos.data.SourceType.MESSAGES.name } ?: return
+        val ep = recent.firstOrNull { it.sourceType !in setOf("QUICK_NOTE", "MESSAGES", "MEDIA", "CUNI") } ?: return
         if (ep.processingStatus != com.memoriaos.data.ProcessingStatus.DONE.name && ep.processingStatus != com.memoriaos.data.ProcessingStatus.RECORDING.name) return
         val time = remember(ep.startedAt) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ep.startedAt)) }
         val discarded = ep.keepDecision == com.memoriaos.data.KeepDecision.DISCARD.name
@@ -726,8 +726,8 @@ class MainActivity : ComponentActivity() {
             forcedOn -> Triple(Brand.Recording, "Grabando esta charla", "Guardo todo lo que se dice, aunque no hables. Hasta las $until.")
             !running -> Triple(Brand.Paused, "En pausa", "Tocá Empezar para que Cuni escuche y tome notas por vos.")
             state == CaptureState.CONVERSATION_ACTIVE -> Triple(Brand.Listening, "Tomando notas", "Detecté una charla en la que participás.")
-            state == CaptureState.IDLE_HOME -> Triple(Brand.Listening, "Escuchando en casa", "Filtro anti-TV reforzado. Sólo guardo si hablás vos.")
-            state == CaptureState.AMBIENT_WATCH -> Triple(Brand.Listening, "Escuchando", "Atento a tus charlas. Ignoro música, TV y conversaciones ajenas.")
+            state == CaptureState.IDLE_HOME -> Triple(Brand.Listening, "Escuchando en casa", "Filtro anti-TV reforzado. La tele y los videos van aparte.")
+            state == CaptureState.AMBIENT_WATCH -> Triple(Brand.Listening, "Escuchando", "Atento a tus charlas. La tele, los videos y la música van aparte.")
             state == CaptureState.PRIVATE_MODE -> Triple(Brand.Paused, "Modo privado", "Micrófono cerrado. Nada se escucha ni se guarda.")
             state == CaptureState.BATTERY_SAVER -> Triple(Brand.Warning, "Ahorro de batería", "Micrófono cerrado hasta que cargues el teléfono.")
             else -> Triple(Brand.Warning, "Equipo caliente", "Pausa breve para cuidar el teléfono.")

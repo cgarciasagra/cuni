@@ -199,6 +199,11 @@ class AppSettings(context: Context) {
     private fun defaultSpeed(e: String) = when (engineKey(e)) { "groq" -> 10.0; "cloud" -> 6.0; else -> 0.8 }
 
     /** Los "recordame…" con hora suenan como alarma (pantalla + sonido de alarma) en vez de notificación. */
+    /** Recordar también la tele, los videos y la música de fondo (sólo texto, aparte de las charlas). */
+    var rememberBackground: Boolean
+        get() = prefs.getBoolean("remember_background", true)
+        set(v) = prefs.edit().putBoolean("remember_background", v).apply()
+
     var alarmReminders: Boolean
         get() = prefs.getBoolean("alarm_reminders", true)
         set(v) = prefs.edit().putBoolean("alarm_reminders", v).apply()

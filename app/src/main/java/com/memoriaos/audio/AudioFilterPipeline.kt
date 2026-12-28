@@ -107,6 +107,17 @@ class AudioFilterPipeline(
      * ruido, voz cansada) también se mira: sólo cuenta si empieza con «Cuni», que en una charla o en la tele no aparece.
      */
     @Volatile var wakeOnlyCandidates = false
+    /** Cuni acaba de decir "Te escucho": lo próximo que se diga es el pedido, sea de quien sea la voz. */
+    @Volatile var acceptAnyVoice: () -> Boolean = { false }
+    /** Lo que NO va a las charlas: tele, video del celular, música, voces de fondo o vos hablando solo. */
+    @Volatile var onBackground: ((SpeechSegment, Heard) -> Unit)? = null
+    enum class Heard { TV, PHONE, MUSIC, VOICES, SELF }
+    private fun background(seg: SpeechSegment) = onBackground?.invoke(seg, when {
+        seg.isOwner -> Heard.SELF
+        stats.tvOn || tv.isBackground(seg.voice) -> Heard.TV
+        else -> Heard.VOICES
+    })
+
     /** Reloj del AUDIO (ms): avanza con cada cuadro procesado, no con el reloj de pared. */
     val audioClockMs: Long get() = now()
 
@@ -237,7 +248,9 @@ class AudioFilterPipeline(
         // Capa 1b
         if (musicAvg >= cfg.musicThreshold) {
             if (!openWithPhone) tv.media(now, keep * FRAME_MS.toLong())
-            stats.droppedMusic++; trace?.invoke("musica ${keep * FRAME_MS}ms m=$musicAvg"); return
+            stats.droppedMusic++; trace?.invoke("musica ${keep * FRAME_MS}ms m=$musicAvg")
+            onBackground?.invoke(SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, FloatArray(0), musicAvg, vadAvg, 0f, false, 0f), Heard.MUSIC)
+            return
         }
         // Capa 2
         val endMs = openStartMs + keep * FRAME_MS
@@ -258,10 +271,6 @@ class AudioFilterPipeline(
         // parecer parlante: si se parece a la tuya, o sigue a una frase tuya dentro de una charla, se guarda.
         val nearOwnerVoice = !tvOn && sim >= anchor.threshold - 0.10f
         val followsOwner = !tvOn && episodeId != null && openStartMs - lastOwnerEndMs in 0..2_500
-        if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && ls >= cfg.loudspeakerRejectThreshold) {
-            stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls"); return
-        }
-
         val seg = SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, samples, musicAvg, vadAvg, sim, isOwner, ls)
         seg.voice = voice
         // Órdenes: tus frases de 0,5–10 s. Un pedacito corto pegado a tu frase anterior (la segunda mitad de
@@ -269,14 +278,22 @@ class AudioFilterPipeline(
         // en frases cortas la comparación de voz es poco confiable.
         val continuation = !isOwner && !background && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.15f
         trace?.invoke("frase ${seg.durationMs}ms sim=$sim owner=$isOwner cont=$continuation")
-        // Un pedacito corto ("Cuni,") puede no parecerse a tu voz (es una sola palabra): igual se mira, porque sólo vale con la palabra clave.
-        val wakeOnly = !isOwner && !continuation && wakeOnlyCandidates &&
-            (seg.durationMs in 280..1_300 || (seg.durationMs in 700..8_000 && sim >= anchor.threshold - 0.12f))
+        // Quien dice «Cuni» recibe respuesta, sea o no una voz reconocida: en una frase de un segundo no se puede saber de
+        // quién es. Tampoco alcanza con que "parezca la tele": si tu voz no se reconoce, varias preguntas seguidas tuyas también lo
+        // parecen. Con algo prendido sólo se dejan afuera las frases largas que no se parecen a tu voz (nadie pide algo así de largo).
+        val awaited = acceptAnyVoice()
+        val wakeOnly = !isOwner && !continuation && (wakeOnlyCandidates || awaited) && seg.durationMs in 280..8_000 &&
+            (awaited || seg.durationMs <= 4_500 || (!tvOn && !background && !openWithPhone) || sim >= anchor.threshold - 0.25f)
         seg.trusted = isOwner || continuation
         if (((isOwner || continuation) && seg.durationMs in 500..10_000) || wakeOnly) { markOffered(); onOwnerSegment(seg) }
         else if (!isOwner && seg.durationMs in 300..2_500 && sim >= anchor.threshold - 0.15f) onPrefixCandidate?.invoke(seg)
         if (isOwner) lastOwnerEndMs = seg.endMs
-        if (openWithPhone && !forced(now)) { stats.droppedPhone++; trace?.invoke("celular ${seg.durationMs}ms"); return }
+        // Para GUARDAR sí importa: una voz de parlante que no es la tuya no entra en las charlas.
+        if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && ls >= cfg.loudspeakerRejectThreshold) {
+            stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls")
+            onBackground?.invoke(seg, if (openWithPhone) Heard.PHONE else Heard.TV); return
+        }
+        if (openWithPhone && !forced(now)) { stats.droppedPhone++; trace?.invoke("celular ${seg.durationMs}ms"); onBackground?.invoke(seg, Heard.PHONE); return }
         route(seg, now)
     }
 
@@ -291,7 +308,7 @@ class AudioFilterPipeline(
         if (id != null) { emit(id, seg); return }
 
         pending.addLast(seg)
-        while (pending.isNotEmpty() && now - pending.first().endMs > cfg.ownerLookbackMs) pending.removeFirst()
+        while (pending.isNotEmpty() && now - pending.first().endMs > cfg.ownerLookbackMs) background(pending.removeFirst())
         if (forced(now)) { startEpisode(forced = true); return }
         val hasOwner = pending.any { it.isOwner }
         val speech = pending.sumOf { it.durationMs }
@@ -312,20 +329,20 @@ class AudioFilterPipeline(
         for (seg in pending) {
             val nearOwner = forced || seg.isOwner || ownerTimes.any { kotlin.math.abs(it - seg.startMs) <= config.ownerLookbackMs }
             val notTv = forced || seg.isOwner || (!tv.isBackground(seg.voice) && (seg.allowed ?: tv.allowBeforeOwner(seg.endMs, seg.voice, firstOwner)))
-            if (!nearOwner) stats.droppedNoOwner++ else if (!notTv) dropTv(seg) else { seg.allowed = true; emit(id, seg, skipOwnerCheck = true) }
+            if (!nearOwner) { stats.droppedNoOwner++; background(seg) } else if (!notTv) dropTv(seg) else { seg.allowed = true; emit(id, seg, skipOwnerCheck = true) }
         }
         pending.clear()
         onConversationActive(true)
     }
 
-    private fun dropTv(seg: SpeechSegment) { stats.droppedTv++; trace?.invoke("tele ${seg.durationMs}ms sim=${seg.ownerSim}") }
+    private fun dropTv(seg: SpeechSegment) { stats.droppedTv++; trace?.invoke("tele ${seg.durationMs}ms sim=${seg.ownerSim}"); onBackground?.invoke(seg, Heard.TV) }
 
     private fun emit(id: Long, seg: SpeechSegment, skipOwnerCheck: Boolean = false) {
         val cfg = config
         val isForced = forced(seg.endMs)
         if (!seg.isOwner && !isForced) {
             if (cfg.ownerOnly) { stats.droppedOwnerOnly++; return }
-            if (!skipOwnerCheck && seg.startMs - lastOwnerSpeechMs > cfg.ownerLookbackMs) { stats.droppedNoOwner++; return }
+            if (!skipOwnerCheck && seg.startMs - lastOwnerSpeechMs > cfg.ownerLookbackMs) { stats.droppedNoOwner++; background(seg); return }
             if (seg.allowed == false) { dropTv(seg); return }
         }
         if (!sink.canAcceptMoreAudio()) { stats.droppedBudget++; return }
@@ -355,6 +372,7 @@ class AudioFilterPipeline(
         val now = now()
         if (open != null) closeSegment(now)
         episodeId?.let { endEpisode(it, now) }
+        pending.forEach { background(it) }
         pending.clear()
         preRoll.clear()
     }

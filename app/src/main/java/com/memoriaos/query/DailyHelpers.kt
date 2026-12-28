@@ -287,7 +287,8 @@ object DayDiary {
         val from = day.atStartOfDay(zone()).toInstant().toEpochMilli(); val to = from + 86_400_000L
         val eps = g.db.episodes().between(from, to)
         val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-        val talks = eps.filter { it.sourceType !in setOf(com.memoriaos.data.SourceType.QUICK_NOTE.name, com.memoriaos.data.SourceType.MESSAGES.name) &&
+        val talks = eps.filter { it.sourceType !in setOf(com.memoriaos.data.SourceType.QUICK_NOTE.name, com.memoriaos.data.SourceType.MESSAGES.name,
+            com.memoriaos.data.SourceType.MEDIA.name, com.memoriaos.data.SourceType.CUNI.name) &&
             it.keepDecision == com.memoriaos.data.KeepDecision.KEEP.name }
         val wrote = eps.filter { it.sourceType == com.memoriaos.data.SourceType.MESSAGES.name }.map { it.locationBucket.split(" · ", limit = 2) }
             .map { (app, chat) -> "$chat (${if (app == "Mail") "mail" else app})" }.distinct()

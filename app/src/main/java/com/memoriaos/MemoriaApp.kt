@@ -24,6 +24,11 @@ class MemoriaApp : Application() {
         RawAudioJanitorWorker.schedule(this)
         // Copia única de los modelos incluidos en el APK (unos segundos, en segundo plano).
         Thread({ graph.models.installBundled() }, "memorian-models").start()
+        // Las alarmas de los recordatorios se controlan en cada arranque: algunos teléfonos las borran.
+        Thread({ runCatching {
+            com.memoriaos.work.KeepAliveWorker.schedule(this)
+            kotlinx.coroutines.runBlocking { com.memoriaos.work.ReminderScheduler.rescheduleAll(this@MemoriaApp) }
+        } }, "memorian-alarms").start()
     }
 }
 

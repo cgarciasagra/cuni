@@ -185,27 +185,61 @@ class ProactiveWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
  * Suenan aunque el teléfono esté en Doze. Se reprograman al reiniciar el teléfono (BootReceiver).
  */
 object ReminderScheduler {
-    suspend fun rescheduleAll(ctx: Context) {
-        val now = System.currentTimeMillis()
-        // Rutinas que quedaron atrás (teléfono apagado): a su próxima vez.
-        for (r in ctx.graph.db.actionItems().routines()) {
-            val rec = com.memoriaos.nlp.Recurrence.decode(r.recurrence) ?: continue
-            if ((r.dueAt ?: 0) <= now) ctx.graph.db.actionItems().setDue(r.id, rec.nextMs(now))
-        }
-        val items = ctx.graph.db.actionItems().dueBefore(now + 60 * 86_400_000L)
-            .filter { it.dueAt!! > now && it.status in setOf(ActionStatus.CONFIRMED.name, ActionStatus.SENT_TO_CALENDAR.name) }
-        for (it in items) schedule(ctx, it.id, it.dueAt!!)
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("alarms", Context.MODE_PRIVATE)
+    /** Ya sonó la alarma de ese recordatorio para esa hora. */
+    fun fired(ctx: Context, id: Long, dueAt: Long) = prefs(ctx).edit().putLong("f$id", dueAt).commit()
+    private val live = setOf(ActionStatus.CONFIRMED.name, ActionStatus.SENT_TO_CALENDAR.name)
+
+    /**
+     * Vuelve a poner todas las alarmas (al abrir la app, al reiniciar, si cambia la hora y cada 15 min): si el teléfono
+     * las borró, no se pierden. Las que tenían que sonar con el teléfono apagado suenan ahora.
+     */
+    @Synchronized private fun since(ctx: Context, now: Long): Long {
+        val p = prefs(ctx)
+        if (!p.contains("since")) p.edit().putLong("since", now).commit()
+        return p.getLong("since", now)
     }
 
-    fun schedule(ctx: Context, itemId: Long, dueAt: Long) {
+    suspend fun rescheduleAll(ctx: Context) {
+        val now = System.currentTimeMillis()
+        val since = since(ctx, now)
+        val dao = ctx.graph.db.actionItems()
+        val items = (dao.dueBefore(now + 60 * 86_400_000L) + dao.routines()).distinctBy { it.id }.filter { it.dueAt != null && it.status in live }
+        var late = 0
+        for (it in items) {
+            val due = it.dueAt!!
+            val rec = com.memoriaos.nlp.Recurrence.decode(it.recurrence)
+            if (due > now) { schedule(ctx, it.id, due); continue }
+            // Perdida: pasaron más de 2 minutos y nunca sonó (hasta 12 h; una rutina, hasta 3 h: después ya no tiene sentido).
+            val missed = due >= since && now - due > 2 * 60_000L && now - due < (if (rec != null) 3 else 12) * 3_600_000L && prefs(ctx).getLong("f${it.id}", 0L) != due
+            if (missed) { fired(ctx, it.id, due); scheduleExtra(ctx, it.id, now + 10_000L + 90_000L * late++, "Quedó pendiente") }
+            if (rec != null && now - due > 2 * 60_000L) { val next = rec.nextMs(now); dao.setDue(it.id, next); schedule(ctx, it.id, next) }
+        }
+    }
+
+    fun schedule(ctx: Context, itemId: Long, dueAt: Long) = set(ctx, (itemId % Int.MAX_VALUE).toInt(),
+        Intent(ctx, ReminderAlarmReceiver::class.java).putExtra("item", itemId), dueAt)
+
+    /** Suena una vez más (alarma perdida o sin atender) sin tocar la hora del recordatorio. */
+    fun scheduleExtra(ctx: Context, itemId: Long, at: Long, why: String) = set(ctx, (itemId % Int.MAX_VALUE).toInt(),
+        Intent(ctx, ReminderAlarmReceiver::class.java).setData(android.net.Uri.parse("cuni://extra/$itemId")).putExtra("item", itemId).putExtra("extra", why), at)
+
+    fun cancelExtra(ctx: Context, itemId: Long) {
+        PendingIntent.getBroadcast(ctx, (itemId % Int.MAX_VALUE).toInt(), Intent(ctx, ReminderAlarmReceiver::class.java)
+            .setData(android.net.Uri.parse("cuni://extra/$itemId")), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE)
+            ?.let { ctx.getSystemService(android.app.AlarmManager::class.java).cancel(it); it.cancel() }
+    }
+
+    private fun set(ctx: Context, code: Int, intent: Intent, dueAt: Long) {
         val am = ctx.getSystemService(android.app.AlarmManager::class.java)
-        val pi = PendingIntent.getBroadcast(ctx, (itemId % Int.MAX_VALUE).toInt(),
-            Intent(ctx, ReminderAlarmReceiver::class.java).putExtra("item", itemId),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val pi = PendingIntent.getBroadcast(ctx, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val at = maxOf(dueAt, System.currentTimeMillis() + 5_000)
-        if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms())
-            am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
-        else am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
+        val open = PendingIntent.getActivity(ctx, 6_010, Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "pendientes"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        // Como el despertador del teléfono: el ahorro de batería no la puede demorar.
+        val ok = (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) &&
+            runCatching { am.setAlarmClock(android.app.AlarmManager.AlarmClockInfo(at, open), pi) }.isSuccess
+        if (!ok) am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
     }
 }
 
@@ -213,32 +247,40 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val id = intent.getLongExtra("item", -1)
         if (id < 0) return
+        val extra = intent.getStringExtra("extra")
         val pending = goAsync()
         Thread {
-            runBlocking {
-                val item = ctx.graph.db.actionItems().byId(id)
-                val live = item != null && item.status in setOf(ActionStatus.CONFIRMED.name, ActionStatus.SENT_TO_CALENDAR.name)
-                // Pospuesto o reprogramado después de agendar esta alarma: no suena antes de tiempo.
-                val early = item?.dueAt != null && item.dueAt > System.currentTimeMillis() + 60_000
-                // Rutina: ya mismo se agenda la próxima vez (aunque esta no se atienda).
-                val routine = com.memoriaos.nlp.Recurrence.decode(item?.recurrence)
-                if (live && !early && routine != null) {
-                    val next = routine.nextMs(System.currentTimeMillis() + 60_000)
-                    ctx.graph.db.actionItems().setDue(id, next)
-                    ReminderScheduler.schedule(ctx, id, next)
-                }
-                if (live && !early && ctx.graph.settings.alarmReminders) {
-                    AlarmRingService.start(ctx, id, item!!.description)
-                } else if (live && !early) {
-                    val done = PendingIntent.getBroadcast(ctx, id.toInt(),
-                        Intent(ctx, ActionDoneReceiver::class.java).putExtra("item", id),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                    Notifier.post(ctx, Notifier.CH_REMINDER, 5_000 + id.toInt(), "Recordatorio", item!!.description,
-                        tab = "pendientes", action = NotificationCompat.Action(0, "Hecho", done))
-                }
-            }
-            pending.finish()
+            try { runBlocking { ring(ctx, id, extra) } }
+            catch (t: Throwable) { android.util.Log.e("Memorian", "alarma $id", t); notice(ctx, id, "Tenés un recordatorio: abrí Cuni para verlo") }
+            finally { pending.finish() }
         }.start()
+    }
+
+    private suspend fun ring(ctx: Context, id: Long, extra: String?) {
+        val item = ctx.graph.db.actionItems().byId(id) ?: return
+        if (item.status !in setOf(ActionStatus.CONFIRMED.name, ActionStatus.SENT_TO_CALENDAR.name)) return
+        // Pospuesto o reprogramado después de agendar esta alarma: no suena antes de tiempo.
+        if (extra == null && item.dueAt != null && item.dueAt > System.currentTimeMillis() + 60_000) return
+        if (extra == null) {
+            item.dueAt?.let { ReminderScheduler.fired(ctx, id, it) }
+            AlarmRingService.clearRetries(ctx, id)
+            // Rutina: ya mismo se agenda la próxima vez (aunque esta no se atienda).
+            com.memoriaos.nlp.Recurrence.decode(item.recurrence)?.let { routine ->
+                val next = routine.nextMs(System.currentTimeMillis() + 60_000)
+                ctx.graph.db.actionItems().setDue(id, next)
+                ReminderScheduler.schedule(ctx, id, next)
+            }
+        }
+        val text = if (extra != null) "$extra: ${item.description}" else item.description
+        if (!ctx.graph.settings.alarmReminders) { notice(ctx, id, text); return }
+        // Si Android no deja abrir la alarma, igual se avisa: notificación y voz.
+        if (runCatching { AlarmRingService.start(ctx, id, text) }.isFailure) { notice(ctx, id, text); ctx.graph.tts.speakAndWait("Recordatorio. $text") }
+    }
+
+    private fun notice(ctx: Context, id: Long, text: String) {
+        val done = PendingIntent.getBroadcast(ctx, id.toInt(), Intent(ctx, ActionDoneReceiver::class.java).putExtra("item", id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        Notifier.post(ctx, Notifier.CH_REMINDER, 5_000 + id.toInt(), "Recordatorio", text, tab = "pendientes", action = NotificationCompat.Action(0, "Hecho", done))
     }
 }
 
@@ -250,6 +292,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
 class KeepAliveWorker(ctx: Context, params: androidx.work.WorkerParameters) : androidx.work.CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
+        runCatching { ReminderScheduler.rescheduleAll(ctx) }   // si el teléfono borró las alarmas, se vuelven a poner
         val s = ctx.graph.settings
         if (!s.captureWanted || com.memoriaos.service.MemoryForegroundService.ui.value.running) { warned = false; return Result.success() }
         runCatching { com.memoriaos.service.MemoryForegroundService.start(ctx) }
@@ -273,10 +316,12 @@ class KeepAliveWorker(ctx: Context, params: androidx.work.WorkerParameters) : an
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val clock = intent.action == Intent.ACTION_TIME_CHANGED || intent.action == Intent.ACTION_TIMEZONE_CHANGED
+        if (!clock && intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val pending = goAsync()
         Thread {
-            runBlocking { ReminderScheduler.rescheduleAll(ctx) }
+            runCatching { runBlocking { ReminderScheduler.rescheduleAll(ctx) } }
+            if (clock) { pending.finish(); return@Thread }
             MorningBriefing.schedule(ctx)
             KeepAliveWorker.schedule(ctx)
             if (ctx.graph.settings.captureWanted) {
@@ -341,6 +386,7 @@ object ActionItems {
     suspend fun markDone(ctx: Context, id: Long) {
         val g = ctx.graph
         g.settings.logDone(id)
+        ReminderScheduler.cancelExtra(ctx, id)
         val item = g.db.actionItems().byId(id) ?: return
         if (item.recurrence == null) g.db.actionItems().setStatus(id, com.memoriaos.data.ActionStatus.DONE.name)
     }

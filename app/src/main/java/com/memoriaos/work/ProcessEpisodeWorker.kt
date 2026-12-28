@@ -217,7 +217,7 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
         val items = g.db.actionItems().forEpisode(id)
         val evidenceOf = extraction.commitments.associate { it.description to it.evidence }
         for (item in items) {
-            val auto = (isNote && item.confidence != Confidence.BAJA.name) ||
+            val auto = (isNote && (item.confidence != Confidence.BAJA.name || item.dueAt != null)) ||
                 (g.settings.autoCalendar && item.confidence == Confidence.ALTA.name && item.dueAt != null)
             if (auto) ActionItems.confirm(applicationContext, item, evidenceOf[item.description])
         }

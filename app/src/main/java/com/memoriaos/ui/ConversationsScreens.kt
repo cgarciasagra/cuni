@@ -79,11 +79,19 @@ private fun hour(ms: Long) = SimpleDateFormat("HH:mm", esAR).format(Date(ms))
 
 @Composable
 internal fun MainActivity.EpisodesScreen() {
-    val episodes by graph.db.episodes().observeKept().collectAsState(initial = emptyList())
+    val all by graph.db.episodes().observeKept().collectAsState(initial = emptyList())
+    var filter by remember { mutableStateOf(0) }
+    val episodes = if (filter == 0) all else all.filter { com.memoriaos.work.MediaMemory.category(it).ordinal == filter - 1 }
     val scope = rememberCoroutineScope()
     LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { ScreenHeader("Charlas", if (episodes.isEmpty()) null else "${episodes.size} guardadas") }
+        item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(listOf("Todo") + com.memoriaos.work.MediaMemory.Category.entries.map { it.label }) { name ->
+                val i = if (name == "Todo") 0 else com.memoriaos.work.MediaMemory.Category.entries.indexOfFirst { it.label == name } + 1
+                androidx.compose.material3.FilterChip(selected = filter == i, onClick = { filter = i }, label = { Text(name, style = MaterialTheme.typography.titleSmall) })
+            }
+        } }
         item { ProcessingSection() }
         if (episodes.isEmpty()) item {
             EmptyState(R.drawable.ic_forum, title = "Todavía no hay charlas",
@@ -97,7 +105,7 @@ internal fun MainActivity.EpisodesScreen() {
                 val persons = sec["Personas"].orEmpty()
                 val isMsg = ep.sourceType == com.memoriaos.data.SourceType.MESSAGES.name
                 val msgApp = if (isMsg) ep.locationBucket.substringBefore(" · ") else null
-                val title = if (isMsg) ep.locationBucket.substringAfter(" · ") else persons.joinToString().ifBlank { "Charla" }
+                val title = if (isMsg) ep.locationBucket.substringAfter(" · ") else persons.joinToString().ifBlank { com.memoriaos.work.MediaMemory.title(ep) }
                 val hasAudio = graph.episodes.hasAudio(ep.id)
                 MCard(onClick = { openEpisode.value = ep.id }, padding = 14.dp) {
                     Row(verticalAlignment = Alignment.Top) {
@@ -166,7 +174,7 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { openEpisode.value = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") }
                 Column(Modifier.weight(1f)) {
-                    Text(persons.joinToString().ifBlank { "Charla" }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(persons.joinToString().ifBlank { com.memoriaos.work.MediaMemory.title(e) }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${dayLabel(e.startedAt)} · ${hour(e.startedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Column {
@@ -233,7 +241,7 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(label(l.speaker), style = MaterialTheme.typography.labelSmall,
                                 color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
-                            if (!mine) Text("Soy yo", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            if (!mine && e.sourceType !in setOf("MEDIA", "CUNI")) Text("Soy yo", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.clickable { claim = l }.padding(horizontal = 12.dp, vertical = 8.dp))
                             if (file != null) {
                                 Spacer(Modifier.width(6.dp))

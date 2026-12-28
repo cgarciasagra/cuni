@@ -1,0 +1,240 @@
+package com.memoriaos.work
+
+import android.content.Context
+import android.net.ConnectivityManager
+import com.memoriaos.audio.AudioFilterPipeline.Heard
+import com.memoriaos.audio.SpeechSegment
+import com.memoriaos.core.ConsentMode
+import com.memoriaos.data.EpisodeEntity
+import com.memoriaos.data.KeepDecision
+import com.memoriaos.data.ProcessingStatus
+import com.memoriaos.data.SourceType
+import com.memoriaos.graph
+import com.memoriaos.nlp.SegmentLine
+import com.memoriaos.nlp.TextNorm
+import com.memoriaos.nlp.VoiceCommands
+import com.memoriaos.stt.CloudflareStt
+import com.memoriaos.stt.GroqStt
+import com.memoriaos.stt.SttFactory
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/**
+ * La memoria de lo que NO es una charla tuya: la tele, los videos, la música, cuando hablás solo y lo que hablás con Cuni.
+ * Va aparte (no crea personas ni pendientes: "mañana te llamo" dicho en una novela no es un compromiso tuyo) y sin audio:
+ * se guarda sólo el texto.
+ */
+object MediaMemory {
+    enum class Category(val label: String) { TALK("Conversaciones"), SELF("Hablando solo"), MEDIA("Tele, videos y música"), CUNI("Con Cuni") }
+
+    /** Minutos de tele/video por día y por hora que se pasan a texto (el cupo gratis es para tus charlas). */
+    const val DAY_MIN = 90
+    const val HOUR_MIN = 15
+
+    fun label(k: Heard) = when (k) {
+        Heard.TV -> "Tele o video"; Heard.PHONE -> "Video en el celular"; Heard.MUSIC -> "Música"
+        Heard.VOICES -> "Voces de fondo"; Heard.SELF -> "Hablabas solo"
+    }
+    private fun prefix(k: Heard) = when (k) {
+        Heard.SELF -> "[Hablando solo] Yo:"; Heard.VOICES -> "[Voces de fondo]"; else -> "[En la tele o un video]"
+    }
+
+    fun category(ep: EpisodeEntity): Category = when (ep.sourceType) {
+        SourceType.CUNI.name -> Category.CUNI
+        SourceType.MEDIA.name -> if (ep.locationBucket == label(Heard.SELF)) Category.SELF else Category.MEDIA
+        SourceType.MESSAGES.name -> Category.TALK
+        else -> if (ep.transcriptText.orEmpty().lines().filter { it.startsWith("[") }.let { l -> l.isNotEmpty() && l.all { it.startsWith("[Yo]") } }) Category.SELF else Category.TALK
+    }
+
+    fun title(ep: EpisodeEntity): String = when (ep.sourceType) {
+        SourceType.CUNI.name -> "Con Cuni"
+        SourceType.MEDIA.name -> ep.locationBucket
+        else -> if (category(ep) == Category.SELF) "Hablabas solo" else "Conversación"
+    }
+
+    private val lock = Mutex()
+    private val current = HashMap<String, Long>()
+
+    /** Suma unas líneas a lo que se viene escuchando de ese tipo (o empieza un registro nuevo tras 10 min o una hora). */
+    private suspend fun append(ctx: Context, source: SourceType, label: String, lines: List<SegmentLine>, chunk: String?) = lock.withLock {
+        val g = ctx.graph
+        val dao = g.db.episodes()
+        val start = lines.first().startMs; val end = lines.last().endMs
+        val maxGap = if (source == SourceType.CUNI) 30 * 60_000L else 10 * 60_000L
+        val open = current["$source|$label"]?.let { dao.byId(it) }?.takeIf { start - (it.endedAt ?: it.startedAt) < maxGap && end - it.startedAt < 60 * 60_000L && start >= it.startedAt - 60_000L }
+        val id = open?.id ?: dao.insert(EpisodeEntity(sourceType = source.name, startedAt = start, endedAt = end, locationBucket = label,
+            ownerPresent = source == SourceType.CUNI || label == label(Heard.SELF), keepDecision = KeepDecision.KEEP.name, processingStatus = ProcessingStatus.DONE.name))
+        current["$source|$label"] = id
+        val before = SegmentLine.fromJson(open?.segmentsJson)
+        // Sin texto (música, o sin cupo): una sola línea que se va alargando.
+        val last = before.lastOrNull()
+        val all = if (last != null && lines.size == 1 && last.text == lines[0].text) before.dropLast(1) + last.copy(endMs = end) else before + lines
+        val mins = maxOf(1L, (end - (open?.startedAt ?: start)) / 60_000L)
+        val said = all.map { it.text }.filter { !it.startsWith("(") }
+        val summary = "## Resumen\n" + (if (said.isEmpty()) "$label, unos $mins min." else "$label, unos $mins min. «${said.first().take(140)}»")
+        dao.setSegments(id, SegmentLine.toJson(all), SegmentLine.transcript(all))
+        dao.updateMessages(id, end, (open?.speechMs ?: 0) + lines.sumOf { it.endMs - it.startMs }, summary)
+        if (chunk != null) g.episodes.addChunk(id, chunk, start)
+        id
+    }
+
+    suspend fun heard(ctx: Context, k: Heard, start: Long, end: Long, text: String?): Long =
+        append(ctx, SourceType.MEDIA, label(k), listOf(SegmentLine(start, end, if (k == Heard.SELF) "Yo" else label(k),
+            text ?: if (k == Heard.MUSIC) "(sonaba música)" else "(estuvo prendido; no lo pasé a texto)", null)),
+            text?.let { "${prefix(k)} $it" })
+
+    private val useless = Regex("""^(?:no te|no tengo|no encontre|no pude|no puedo|perdon|internet esta|un momento)""")
+    suspend fun talkedWithCuni(ctx: Context, asked: String, answered: String) {
+        if (asked.isBlank() || answered.isBlank()) return
+        val now = System.currentTimeMillis()
+        // Una respuesta del tipo "no lo tengo" no sirve como recuerdo (y confundiría la próxima).
+        val chunk = if (useless.containsMatchIn(TextNorm.normalize(answered))) null else "[Hablando con Cuni] Yo pregunté: «${asked.trim().take(300)}». Cuni respondió: «${answered.trim().take(500)}»"
+        append(ctx, SourceType.CUNI, "Con Cuni", listOf(SegmentLine(now, now, "Yo", asked.trim(), null), SegmentLine(now + 1, now + 1, "Cuni", answered.trim(), null)), chunk)
+    }
+
+    // ───────── Preguntas ─────────
+    private val reMedia = Regex("""\b(?:tele|television|tv|noticiero|noticias|video|videos|youtube|radio|musica|cancion|canciones|pelicula|serie|novela|partido|programa|de fondo)\b""")
+    private val rePast = Regex("""\b(?:escuch\w*|vi|vimos|viste|dij\w*|dec\w*|habl\w*|paso|pasaron|son[oa]\w*|mir[eoa]\w*|puse|pusieron|estaban?|hubo|hab\w+|contaron)\b""")
+    private val reHeard = Regex("""\bque (?:escuche|escuchaste|se escucho)\b""")
+    private val reCuni = Regex("""\bque (?:te pregunte|te dije|me dijiste|me respondiste|me contestaste|hablamos (?:vos y yo|nosotros))\b|\bhable con(?:tigo| vos)\b""")
+    private val reSelf = Regex("""\bhabla\w* solo\b""")
+    private val wd = listOf("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo")
+
+    internal fun wants(text: String): Category? {
+        val n = TextNorm.normalize(text)
+        return when {
+            reCuni.containsMatchIn(n) -> Category.CUNI
+            reSelf.containsMatchIn(n) -> Category.SELF
+            reHeard.containsMatchIn(n) || (reMedia.containsMatchIn(n) && rePast.containsMatchIn(n)) -> Category.MEDIA
+            else -> null
+        }
+    }
+
+    internal fun dayIn(text: String, today: LocalDate = LocalDate.now()): LocalDate {
+        val n = TextNorm.normalize(text)
+        if (Regex("""\b(?:anteayer|antes de ayer)\b""").containsMatchIn(n)) return today.minusDays(2)
+        if (Regex("""\b(?:ayer|anoche)\b""").containsMatchIn(n)) return today.minusDays(1)
+        val i = wd.indexOfFirst { Regex("\\b$it\\b").containsMatchIn(n) }
+        if (i >= 0) { var d = today.minusDays(1); while (d.dayOfWeek.value != i + 1) d = d.minusDays(1); return d }
+        return today
+    }
+
+    private suspend fun episodes(ctx: Context, cat: Category, day: LocalDate): List<EpisodeEntity> {
+        val z = ZoneId.systemDefault()
+        return ctx.graph.db.episodes().between(day.atStartOfDay(z).toInstant().toEpochMilli(), day.plusDays(1).atStartOfDay(z).toInstant().toEpochMilli())
+            .filter { it.keepDecision == KeepDecision.KEEP.name && it.sourceType != SourceType.QUICK_NOTE.name && category(it) == cat }
+    }
+    private fun hm(ms: Long) = DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+
+    /** Para la IA: lo de ese día y ese tipo, resumido a lo que entra en un pedido. */
+    suspend fun context(ctx: Context, text: String): String? {
+        val cat = wants(text) ?: return null
+        val day = dayIn(text)
+        val eps = episodes(ctx, cat, day).takeLast(8)
+        val head = "${cat.label.uppercase()} DEL $day"
+        if (eps.isEmpty()) return "$head: no hay nada guardado."
+        val each = 3_600 / eps.size
+        return "$head (lo que escuchó Cuni; no lo dijo la persona, salvo «Yo»):\n" + eps.joinToString("\n") { e ->
+            "- de ${hm(e.startedAt)} a ${hm(e.endedAt ?: e.startedAt)}, ${title(e)}: " +
+                SegmentLine.fromJson(e.segmentsJson).joinToString(" ") { if (cat == Category.CUNI) "${it.speaker}: ${it.text}" else it.text }.take(each)
+        }
+    }
+
+    /** Sin IA: qué y cuándo, con el comienzo de lo que se dijo. */
+    suspend fun answer(ctx: Context, text: String): String? {
+        val cat = wants(text) ?: return null
+        val eps = episodes(ctx, cat, dayIn(text))
+        if (eps.isEmpty()) return if (cat == Category.MEDIA) "De ese día no tengo nada guardado de la tele, videos ni música." else null
+        return eps.takeLast(4).joinToString(" ") { e ->
+            val said = SegmentLine.fromJson(e.segmentsJson).map { it.text }.filter { !it.startsWith("(") }.joinToString(" ").take(220)
+            "A las ${hm(e.startedAt)}, ${title(e).replaceFirstChar { it.lowercase() }}" + (if (said.isBlank()) "." else ": «$said».")
+        }
+    }
+
+    // ───────── Cupo ─────────
+    /** ¿Entran [min] minutos más de tele? Cuenta por hora y por día. */
+    @Synchronized internal fun take(ctx: Context, min: Double, now: LocalDateTime = LocalDateTime.now()): Boolean {
+        val p = ctx.getSharedPreferences("background_memory", Context.MODE_PRIVATE)
+        val day = now.toLocalDate().toString(); val hour = "$day ${now.hour}"
+        val d = if (p.getString("day", "") == day) p.getFloat("dayMin", 0f) else 0f
+        val h = if (p.getString("hour", "") == hour) p.getFloat("hourMin", 0f) else 0f
+        if (d + min > DAY_MIN || h + min > HOUR_MIN) return false
+        p.edit().putString("day", day).putFloat("dayMin", (d + min).toFloat()).putString("hour", hour).putFloat("hourMin", (h + min).toFloat()).apply()
+        return true
+    }
+}
+
+/** Junta lo que llega de la cascada en bloques de ~25 s, lo pasa a texto por internet y descarta el audio. */
+class BackgroundMemory(private val ctx: Context, private val now: () -> Long = System::currentTimeMillis) : AutoCloseable {
+    private val exec = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(60),
+        { r -> Thread(r, "cuni-background").apply { priority = Thread.MIN_PRIORITY } }, ThreadPoolExecutor.DiscardOldestPolicy())
+    private val ticker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { Thread(it, "cuni-background-tick").apply { isDaemon = true } }
+    /** Sólo pruebas: reemplaza a la transcripción por internet. */
+    @Volatile var fakeStt: ((FloatArray) -> String?)? = null
+    private val buf = ArrayList<SpeechSegment>()
+    private var kind = Heard.TV
+    private var lastAt = 0L
+    @Volatile private var restUntil = 0L
+
+    init { ticker.scheduleWithFixedDelay({ runCatching { exec.execute { if (buf.isNotEmpty() && now() - lastAt > 20_000) flush() } } }, 20, 20, TimeUnit.SECONDS) }
+
+    fun offer(seg: SpeechSegment, k: Heard) {
+        val s = ctx.graph.settings
+        if (k != Heard.SELF && (!s.rememberBackground || s.consentMode == ConsentMode.OWNER_ONLY)) return
+        if (seg.durationMs < 700) return
+        runCatching { exec.execute {
+            if (buf.isNotEmpty() && (k != kind || seg.startMs - buf.last().endMs > 20_000)) flush()
+            kind = k; buf += seg; lastAt = now()
+            if (buf.sumOf { it.durationMs } >= BLOCK_MS) flush()
+        } }
+    }
+
+    private fun flush() {
+        val segs = ArrayList(buf); buf.clear()
+        if (segs.isEmpty()) return
+        val k = kind
+        val start = segs.first().startMs; val end = segs.last().endMs
+        runCatching {
+            val text = if (k == Heard.MUSIC) null else transcribe(segs, k)
+            // Una orden a Cuni no es algo de fondo; voces sueltas sin texto no dicen nada.
+            if (text != null && (VoiceCommands.isOnlyWake(text) || VoiceCommands.parse(text, true) != null)) return
+            if (text == null && (k == Heard.SELF || k == Heard.VOICES)) return
+            runBlocking { MediaMemory.heard(ctx, k, start, end, text) }
+        }.onFailure { android.util.Log.w("Memorian", "fondo: ${it.message}") }
+    }
+
+    private fun transcribe(segs: List<SpeechSegment>, k: Heard): String? {
+        val gap = FloatArray(3_200)
+        val parts = segs.flatMap { listOf(it.samples, gap) }
+        val pcm = FloatArray(parts.sumOf { it.size }).also { o -> var i = 0; parts.forEach { a -> a.copyInto(o, i); i += a.size } }
+        val min = pcm.size / 16_000.0 / 60.0
+        fakeStt?.let { return it(pcm)?.trim()?.takeIf { t -> t.isNotBlank() } }
+        val g = ctx.graph
+        if (now() < restUntil || g.settings.sttEngine != "CLOUD" || !SttFactory.online(ctx)) return null
+        // La tele sólo con Wi-Fi y dentro del cupo; lo tuyo, siempre.
+        if (k != Heard.SELF && (ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered || !MediaMemory.take(ctx, min))) return null
+        return runCatching {
+            runBlocking {
+                val token = g.settings.cloudflareAccountId.takeIf { it.isNotBlank() }?.let { g.secrets.get(SttFactory.TOKEN_KEY) }
+                if (token != null) CloudflareStt(g.settings.cloudflareAccountId, token, null, 30_000).transcribe(pcm).also { g.settings.addCloudMinutes(min) }
+                // Groq da 100 pedidos por día y los necesitan tus charlas: sólo para lo que dijiste vos.
+                else if (k == Heard.SELF && SttFactory.groqReady(g.settings, g.secrets)) GroqStt(g.secrets.get(SttFactory.GROQ_KEY).orEmpty(), onQuota = g.settings::setGroqRequests).transcribe(pcm)
+                else null
+            }
+        }.onFailure { restUntil = now() + if ((it as? CloudflareStt.CloudSttException)?.quota == true) 3_600_000L else 60_000L }
+            .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    override fun close() { ticker.shutdownNow(); runCatching { exec.execute { flush() } }; exec.shutdown() }
+
+    companion object { const val BLOCK_MS = 25_000L }
+}
