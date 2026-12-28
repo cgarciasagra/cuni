@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -112,12 +113,12 @@ internal fun MainActivity.EpisodesScreen() {
                     if (kind != null) teach(q.episodeId, q.line, false, kind, name)
                     asks++
                 } }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { done(com.memoriaos.audio.VoiceKind.ME) }) { Text("Yo") }
-                    FilledTonalButton(onClick = { done(com.memoriaos.audio.VoiceKind.TV) }) { Text("La tele") }
-                    FilledTonalButton(onClick = { other = q }) { Text("Otra persona") }
-                }
-                TextButton(onClick = { done(null) }) { Text("No sé") }
+                @Composable fun Choice(text: String, onClick: () -> Unit) = androidx.compose.material3.Button(onClick = onClick,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).heightIn(min = 52.dp)) { Text(text, style = MaterialTheme.typography.titleMedium) }
+                Choice("Era yo") { done(com.memoriaos.audio.VoiceKind.ME) }
+                Choice("La tele o un video") { done(com.memoriaos.audio.VoiceKind.TV) }
+                Choice("Otra persona") { other = q }
+                TextButton(onClick = { done(null) }, modifier = Modifier.fillMaxWidth()) { Text("No sé") }
             }
         } }
         item { ProcessingSection() }
