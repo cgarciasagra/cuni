@@ -1063,7 +1063,7 @@ class FullSystemTest {
         repeat(4) { feed(audio("sim/tv_only.wav")); feed(FloatArray(12_000)) }
         p.flush(); vad.close(); emb.close(); bg.close(); Thread.sleep(3_000)
         val new = (g.db.episodes().allIds().toSet() - ids0).toList()
-        check("tele_va_a_memoria_aparte", got.isNotEmpty() && p.stats.episodes == 0 && new.isNotEmpty() && new.all { kinds(it)?.first == M.Category.MEDIA }, "$got ${new.map(::kinds)}")
+        check("tele_va_a_memoria_aparte", got.isNotEmpty() && p.stats.episodes == 0 && new.isNotEmpty() && new.all { kinds(it)?.first == com.memoriaos.work.MediaMemory.Category.MEDIA }, "$got ${new.map(::kinds)}")
         check("tele_no_crea_pendientes", new.all { g.db.actionItems().forEpisode(it).isEmpty() })
         check("tele_se_encuentra", g.queryEngine.retrieve("¿qué pasa en Bariloche?").any { it.text.startsWith("[") && it.text.contains("Bariloche") })
         val tele = com.memoriaos.query.Assistant.answer(ctx, "¿Qué dijeron en la tele?").spokenText
@@ -1073,7 +1073,7 @@ class FullSystemTest {
         val mus = M.heard(ctx, AudioFilterPipeline.Heard.MUSIC, now - 60_000, now - 30_000, null)
         val mus2 = M.heard(ctx, AudioFilterPipeline.Heard.MUSIC, now - 30_000, now, null)
         val solo = M.heard(ctx, AudioFilterPipeline.Heard.SELF, now - 60_000, now, "Tengo que cambiar la lamparita del garaje")
-        check("musica_y_hablando_solo", mus == mus2 && kinds(mus) == (M.Category.MEDIA to "Música") && kinds(solo)?.first == M.Category.SELF, "${kinds(mus)} ${kinds(solo)}")
+        check("musica_y_hablando_solo", mus == mus2 && kinds(mus) == (com.memoriaos.work.MediaMemory.Category.MEDIA to "Música") && kinds(solo)?.first == com.memoriaos.work.MediaMemory.Category.SELF, "${kinds(mus)} ${kinds(solo)}")
         M.talkedWithCuni(ctx, "¿Quién inventó la birome?", "La inventó Ladislao Biro en Argentina.")
         val cuni = com.memoriaos.query.Assistant.answer(ctx, "¿Qué te pregunté hoy?").spokenText
         check("recuerda_lo_hablado_con_cuni", cuni.contains("birome", true), cuni)
