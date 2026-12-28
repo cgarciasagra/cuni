@@ -145,7 +145,7 @@ object MediaMemory {
         val each = 3_600 / eps.size
         return "$head (lo que escuchó Cuni; no lo dijo la persona, salvo «Yo»):\n" + eps.joinToString("\n") { e ->
             "- de ${hm(e.startedAt)} a ${hm(e.endedAt ?: e.startedAt)}, ${title(e)}: " +
-                SegmentLine.fromJson(e.segmentsJson).joinToString(" ") { if (cat == Category.CUNI) "${it.speaker}: ${it.text}" else it.text }.take(each)
+                SegmentLine.fromJson(e.segmentsJson).joinToString(" ") { if (cat == Category.CUNI) "${it.speaker}: ${it.text}" else it.text }.let { t -> if (cat == Category.CUNI) t.takeLast(each) else t.take(each) }
         }
     }
 
@@ -154,6 +154,14 @@ object MediaMemory {
         val cat = wants(text) ?: return null
         val eps = episodes(ctx, cat, dayIn(text))
         if (eps.isEmpty()) return if (cat == Category.MEDIA) "De ese día no tengo nada guardado de la tele, videos ni música." else null
+        if (cat == Category.CUNI) {
+            // Lo último primero: es lo que se quiere recordar.
+            val lines = eps.flatMap { SegmentLine.fromJson(it.segmentsJson) }
+            if (Regex("""\bme (?:dijiste|respondiste|contestaste)\b""").containsMatchIn(TextNorm.normalize(text)))
+                return lines.lastOrNull { !it.isOwner }?.let { "Lo último que te dije, a las ${hm(it.startMs)}: «${it.text.take(300)}»" }
+            val asked = lines.filter { it.isOwner }.takeLast(4).reversed()
+            return asked.takeIf { it.isNotEmpty() }?.joinToString(" ", "Lo último que me preguntaste: ") { "a las ${hm(it.startMs)}, «${it.text.take(100)}»." }
+        }
         return eps.takeLast(4).joinToString(" ") { e ->
             val said = SegmentLine.fromJson(e.segmentsJson).map { it.text }.filter { !it.startsWith("(") }.joinToString(" ").take(220)
             "A las ${hm(e.startedAt)}, ${title(e).replaceFirstChar { it.lowercase() }}" + (if (said.isBlank()) "." else ": «$said».")
