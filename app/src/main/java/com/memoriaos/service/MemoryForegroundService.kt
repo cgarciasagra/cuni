@@ -310,6 +310,7 @@ class MemoryForegroundService : LifecycleService() {
         p.wakeOnlyCandidates = g.settings.requireWakeWord
         commands.expectsReply = { com.memoriaos.query.VoiceAssistant.expectsReply() }
         p.acceptAnyVoice = { commands.awaiting }
+        p.learned = g.voices
         val media = com.memoriaos.work.BackgroundMemory(this)
         p.onBackground = { seg, kind -> media.offer(seg, kind) }
         p.tv.knownVoices = runCatching {

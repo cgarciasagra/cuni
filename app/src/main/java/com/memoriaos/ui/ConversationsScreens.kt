@@ -83,6 +83,17 @@ internal fun MainActivity.EpisodesScreen() {
     var filter by remember { mutableStateOf(0) }
     val episodes = if (filter == 0) all else all.filter { com.memoriaos.work.MediaMemory.category(it).ordinal == filter - 1 }
     val scope = rememberCoroutineScope()
+    // Cuni pregunta por una voz que no conoce (pocas veces por día) y aprende con la respuesta.
+    var asks by remember { mutableStateOf(0) }
+    var question by remember { mutableStateOf<com.memoriaos.work.VoiceTeacher.Question?>(null) }
+    var other by remember { mutableStateOf<com.memoriaos.work.VoiceTeacher.Question?>(null) }
+    androidx.compose.runtime.LaunchedEffect(asks, all.size) {
+        question = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.memoriaos.work.VoiceTeacher.question(this@EpisodesScreen) }.getOrNull() }
+    }
+    other?.let { q -> NameDialog(onDismiss = { other = null }) { name ->
+        other = null; question = null
+        scope.launch { com.memoriaos.work.VoiceTeacher.answered(this@EpisodesScreen, q); teach(q.episodeId, q.line, false, com.memoriaos.audio.VoiceKind.OTHER, name); asks++ }
+    } }
     LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { ScreenHeader("Charlas", if (episodes.isEmpty()) null else "${episodes.size} guardadas") }
@@ -90,6 +101,23 @@ internal fun MainActivity.EpisodesScreen() {
             items(listOf("Todo") + com.memoriaos.work.MediaMemory.Category.entries.map { it.label }) { name ->
                 val i = if (name == "Todo") 0 else com.memoriaos.work.MediaMemory.Category.entries.indexOfFirst { it.label == name } + 1
                 androidx.compose.material3.FilterChip(selected = filter == i, onClick = { filter = i }, label = { Text(name, style = MaterialTheme.typography.titleSmall) })
+            }
+        } }
+        question?.let { q -> item(key = "quien") {
+            MCard(color = MaterialTheme.colorScheme.secondaryContainer) {
+                Text("¿Quién era?", style = MaterialTheme.typography.titleMedium)
+                Text("A las ${hour(q.line.startMs)} escuché: «${q.line.text.take(140)}»", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 8.dp))
+                fun done(kind: com.memoriaos.audio.VoiceKind?, name: String = "") { question = null; scope.launch {
+                    com.memoriaos.work.VoiceTeacher.answered(this@EpisodesScreen, q)
+                    if (kind != null) teach(q.episodeId, q.line, false, kind, name)
+                    asks++
+                } }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { done(com.memoriaos.audio.VoiceKind.ME) }) { Text("Yo") }
+                    FilledTonalButton(onClick = { done(com.memoriaos.audio.VoiceKind.TV) }) { Text("La tele") }
+                    FilledTonalButton(onClick = { other = q }) { Text("Otra persona") }
+                }
+                TextButton(onClick = { done(null) }) { Text("No sé") }
             }
         } }
         item { ProcessingSection() }
@@ -221,7 +249,7 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
                 }) { Text("Borrar audio") }
             }
         }
-        item { SectionLabel("Transcripción · mantené apretada una frase para borrarla. Si dice otro nombre y eras vos, tocá «Soy yo»", Modifier.padding(top = 4.dp)) }
+        item { SectionLabel("Transcripción · mantené apretada una frase para borrarla. Si no dice bien quién habló, tocá «¿Quién era?»", Modifier.padding(top = 4.dp)) }
         items(lines, key = { "${it.startMs}-${it.speaker}-${it.text.hashCode()}" }) { l ->
             val mine = l.isOwner
             val file = l.file?.let { java.io.File(dir, it) }?.takeIf { it.exists() }
@@ -241,7 +269,7 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(label(l.speaker), style = MaterialTheme.typography.labelSmall,
                                 color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
-                            if (!mine && e.sourceType !in setOf("MEDIA", "CUNI")) Text("Soy yo", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            if (e.sourceType != "CUNI" && !l.text.startsWith("(") && (!mine || e.sourceType == "MEDIA")) Text("¿Quién era?", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.clickable { claim = l }.padding(horizontal = 12.dp, vertical = 8.dp))
                             if (file != null) {
                                 Spacer(Modifier.width(6.dp))
@@ -256,23 +284,55 @@ internal fun MainActivity.EpisodeDetail(id: Long) {
         }
     }
     claim?.let { l ->
-        fun apply(only: Long?) { claim = null; scope.launch {
-            val learned = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { graph.episodes.claimAsMine(e.id, l.speaker, only, graph.models, graph.ortEnv) }.getOrDefault(false)
-            }
-            android.widget.Toast.makeText(this@EpisodeDetail, if (learned) "Listo. Corregí la charla y aprendí mejor tu voz." else "Listo, corregí la charla.", android.widget.Toast.LENGTH_LONG).show()
-        } }
-        AlertDialog(onDismissRequest = { claim = null }, title = { Text("¿Eras vos?") },
-            text = { Text("Dijo: «${l.text.take(120)}»\n\nLo cambio a tu nombre y, si está el audio, aprendo mejor tu voz.") },
-            confirmButton = { Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = { apply(l.startMs) }) { Text("Sólo esta frase") }
-                if (lines.count { it.speaker == l.speaker } > 1) TextButton(onClick = { apply(null) }) { Text("Todas las de «${label(l.speaker)}»") }
-                TextButton(onClick = { claim = null }) { Text("Cancelar") }
-            } })
+        WhoDialog(l.text, more = lines.count { it.speaker == l.speaker }.takeIf { it > 1 && e.sourceType != "MEDIA" }, speaker = label(l.speaker), onDismiss = { claim = null }) { kind, name, all ->
+            claim = null
+            scope.launch { if (teach(e.id, l, all, kind, name)) openEpisode.value = null }
+        }
     }
     confirm?.let { (msg, action) ->
         AlertDialog(onDismissRequest = { confirm = null }, title = { Text("¿Confirmás?") }, text = { Text(msg) },
             confirmButton = { TextButton(onClick = { scope.launch { action() }; confirm = null }) { Text("Borrar", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancelar") } })
     }
+}
+
+/** Corrige y aprende; avisa qué hizo. Devuelve true si ese registro quedó vacío (ya no existe). */
+private suspend fun MainActivity.teach(episodeId: Long, l: SegmentLine, all: Boolean, kind: com.memoriaos.audio.VoiceKind, name: String): Boolean {
+    val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { com.memoriaos.work.VoiceTeacher.teach(this@teach, episodeId, l, all, kind, name) }.getOrNull()
+    }
+    val msg = when {
+        r == null -> "No se pudo corregir. Probá de nuevo."
+        !r.learned -> "Listo, lo corregí. De esta frase no me quedó la voz para aprenderla."
+        r.others > 0 -> "Listo, aprendí esa voz y corregí ${r.others} ${if (r.others == 1) "frase parecida" else "frases parecidas"}."
+        else -> "Listo, aprendí esa voz. La próxima ya sé dónde va."
+    }
+    android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+    return r?.gone == true
+}
+
+@Composable
+private fun WhoDialog(text: String, more: Int?, speaker: String, onDismiss: () -> Unit, onPick: (com.memoriaos.audio.VoiceKind, String, Boolean) -> Unit) {
+    var all by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
+    if (naming) { NameDialog(onDismiss) { onPick(com.memoriaos.audio.VoiceKind.OTHER, it, all) }; return }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("¿Quién era?") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("«${text.take(120)}»", style = MaterialTheme.typography.bodyLarge)
+            if (more != null) Row(Modifier.fillMaxWidth().clickable { all = !all }, verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Checkbox(all, { all = it }); Text("Las $more frases de «$speaker»")
+            }
+            FilledTonalButton(onClick = { onPick(com.memoriaos.audio.VoiceKind.ME, "", all) }, modifier = Modifier.fillMaxWidth()) { Text("Era yo") }
+            FilledTonalButton(onClick = { onPick(com.memoriaos.audio.VoiceKind.TV, "", all) }, modifier = Modifier.fillMaxWidth()) { Text("Era la tele o un video") }
+            FilledTonalButton(onClick = { naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Era otra persona") }
+        }
+    }, confirmButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })
+}
+
+@Composable
+private fun NameDialog(onDismiss: () -> Unit, onName: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("¿Quién era?") }, text = {
+        androidx.compose.material3.OutlinedTextField(name, { name = it.take(40) }, singleLine = true, label = { Text("Nombre (si querés)") })
+    }, confirmButton = { TextButton(onClick = { onName(name.trim()) }) { Text("Listo") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })
 }

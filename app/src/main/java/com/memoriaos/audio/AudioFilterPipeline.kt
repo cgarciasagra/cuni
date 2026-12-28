@@ -52,6 +52,9 @@ class SpeechSegment(
     val durationMs get() = endMs - startMs
     /** Para órdenes: tu voz segura o la continuación de tu frase. Si es false, sólo vale con la palabra «Cuni». */
     @Volatile var trusted: Boolean = isOwner
+    /** Cómo suena la voz (para aprender si la corregís) y si ya la conocía. */
+    @Volatile var embedding: FloatArray? = null
+    @Volatile var taught: VoiceKind? = null
     internal var voice: TvGuard.Voice? = null
     /** Decisión de TvGuard al llegar (null = todavía no habías hablado: se decide al abrir la charla). */
     internal var allowed: Boolean? = null
@@ -111,9 +114,12 @@ class AudioFilterPipeline(
     @Volatile var acceptAnyVoice: () -> Boolean = { false }
     /** Lo que NO va a las charlas: tele, video del celular, música, voces de fondo o vos hablando solo. */
     @Volatile var onBackground: ((SpeechSegment, Heard) -> Unit)? = null
+    /** Las voces que le enseñaste con «¿Quién era?». */
+    @Volatile var learned: VoiceMemory? = null
     enum class Heard { TV, PHONE, MUSIC, VOICES, SELF }
     private fun background(seg: SpeechSegment) = onBackground?.invoke(seg, when {
         seg.isOwner -> Heard.SELF
+        seg.taught == VoiceKind.OTHER -> Heard.VOICES
         stats.tvOn || tv.isBackground(seg.voice) -> Heard.TV
         else -> Heard.VOICES
     })
@@ -257,26 +263,30 @@ class AudioFilterPipeline(
         val tvOn = tv.tvOn(now)
         stats.tvOn = tvOn
         val vs = embedder.score(anchor.embedding, samples)
-        val sim = vs.best
+        // Una voz que ya le enseñaste decide primero (en menos de un segundo la comparación no es confiable).
+        val memory = learned
+        val taught = if (keep * FRAME_MS >= 1_000) memory?.classify(vs.embedding, vs.best) else null
+        val foreignTaught = taught != null && taught.kind != VoiceKind.ME
+        val sim = if (taught?.kind == VoiceKind.ME) maxOf(vs.best, taught.sim) else vs.best
         stats.lastOwnerSim = sim
         // Con la tele prendida, una frase larga tiene que parecerse a tu voz en más de un tramo; y si se parece
         // claramente más a una voz que ya venía sonando de fondo, no sos vos.
-        val isOwner = sim >= anchor.threshold && (!tvOn || vs.second >= anchor.threshold - 0.08f) &&
+        val isOwner = taught?.kind == VoiceKind.ME || !foreignTaught && sim >= anchor.threshold && (!tvOn || vs.second >= anchor.threshold - 0.08f) &&
             tv.backgroundSimilarity(vs.embedding) <= sim + 0.10f
-        val voice = if (openWithPhone) null else if (isOwner) { tv.owner(openStartMs, endMs); null } else tv.foreign(openStartMs, endMs, vs.embedding)
+        val voice = if (openWithPhone) null else if (isOwner) { tv.owner(openStartMs, endMs); null } else tv.foreign(openStartMs, endMs, vs.embedding, taught?.kind)
         val background = tv.isBackground(voice)
         // Capa 3 (sólo puede descartar voces ajenas; en modo "Grabar esta charla" no descarta: puede ser un altavoz de reunión)
         val ls = loudspeaker.score(samples)
         // Sólo se descarta como "parlante/TV" una voz que claramente NO es la tuya. Tu voz de lejos o con eco puede
         // parecer parlante: si se parece a la tuya, o sigue a una frase tuya dentro de una charla, se guarda.
-        val nearOwnerVoice = !tvOn && sim >= anchor.threshold - 0.10f
-        val followsOwner = !tvOn && episodeId != null && openStartMs - lastOwnerEndMs in 0..2_500
+        val nearOwnerVoice = !tvOn && !foreignTaught && sim >= anchor.threshold - 0.10f
+        val followsOwner = taught?.kind != VoiceKind.TV && !tvOn && episodeId != null && openStartMs - lastOwnerEndMs in 0..2_500
         val seg = SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, samples, musicAvg, vadAvg, sim, isOwner, ls)
-        seg.voice = voice
+        seg.voice = voice; seg.embedding = vs.embedding; seg.taught = taught?.kind
         // Órdenes: tus frases de 0,5–10 s. Un pedacito corto pegado a tu frase anterior (la segunda mitad de
         // "Mandale un WhatsApp a Juan, … diciendo que llego tarde") también va, aunque su huella sea menos segura:
         // en frases cortas la comparación de voz es poco confiable.
-        val continuation = !isOwner && !background && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.15f
+        val continuation = !isOwner && !foreignTaught && !background && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.15f
         trace?.invoke("frase ${seg.durationMs}ms sim=$sim owner=$isOwner cont=$continuation")
         // Quien dice «Cuni» recibe respuesta, sea o no una voz reconocida: en una frase de un segundo no se puede saber de
         // quién es. Tampoco alcanza con que "parezca la tele": si tu voz no se reconoce, varias preguntas seguidas tuyas también lo
@@ -289,7 +299,7 @@ class AudioFilterPipeline(
         else if (!isOwner && seg.durationMs in 300..2_500 && sim >= anchor.threshold - 0.15f) onPrefixCandidate?.invoke(seg)
         if (isOwner) lastOwnerEndMs = seg.endMs
         // Para GUARDAR sí importa: una voz de parlante que no es la tuya no entra en las charlas.
-        if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && ls >= cfg.loudspeakerRejectThreshold) {
+        if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && taught?.kind != VoiceKind.OTHER && ls >= cfg.loudspeakerRejectThreshold) {
             stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls")
             onBackground?.invoke(seg, if (openWithPhone) Heard.PHONE else Heard.TV); return
         }
@@ -301,7 +311,7 @@ class AudioFilterPipeline(
         val cfg = config
         // Para abrir una charla hace falta tu voz segura. Para mantenerla abierta alcanza una parecida (hablás de lejos),
         // salvo que haya una tele prendida: ahí una voz parecida puede ser del programa.
-        val probablyOwner = seg.isOwner || (episodeId != null && seg.ownerSim >= anchor.threshold - 0.06f && !stats.tvOn && !tv.isBackground(seg.voice))
+        val probablyOwner = seg.isOwner || (episodeId != null && seg.taught == null && seg.ownerSim >= anchor.threshold - 0.06f && !stats.tvOn && !tv.isBackground(seg.voice))
         if (!probablyOwner && seg.startMs - lastOwnerSpeechMs <= cfg.ownerLookbackMs) seg.allowed = tv.allowAfterOwner(seg.startMs, seg.endMs, seg.voice)
         if (probablyOwner) { seg.allowed = true; lastOwnerSpeechMs = seg.endMs }
         val id = episodeId

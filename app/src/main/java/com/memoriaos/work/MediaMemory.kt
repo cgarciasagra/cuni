@@ -44,6 +44,44 @@ object MediaMemory {
         Heard.TV -> "Tele o video"; Heard.PHONE -> "Video en el celular"; Heard.MUSIC -> "Música"
         Heard.VOICES -> "Voces de fondo"; Heard.SELF -> "Hablabas solo"
     }
+    /** Lo que se busca de una línea ya guardada: con de quién era. */
+    private fun chunkOf(bucket: String, l: SegmentLine): String {
+        val k = Heard.entries.firstOrNull { label(it) == bucket } ?: Heard.TV
+        return prefix(k) + " " + (if (k == Heard.VOICES && l.speaker != bucket) "${l.speaker}: " else "") + l.text
+    }
+
+    /** Reemplaza las líneas de un registro de fondo. Si no queda ninguna, lo borra y devuelve true. */
+    suspend fun rewrite(ctx: Context, id: Long, lines: List<SegmentLine>): Boolean = lock.withLock { rewriteLocked(ctx, id, lines) }
+    private suspend fun rewriteLocked(ctx: Context, id: Long, lines: List<SegmentLine>): Boolean {
+        val g = ctx.graph
+        val ep = g.db.episodes().byId(id) ?: return true
+        if (lines.isEmpty()) { g.episodes.deleteEpisode(id); return true }
+        val end = maxOf(ep.endedAt ?: ep.startedAt, lines.maxOf { it.endMs })
+        g.db.episodes().setSegments(id, SegmentLine.toJson(lines), SegmentLine.transcript(lines))
+        g.db.episodes().updateMessages(id, end, lines.sumOf { it.endMs - it.startMs }, summary(ep.locationBucket, ep.startedAt, end, lines))
+        g.episodes.clearChunks(id)
+        lines.filter { !it.text.startsWith("(") }.forEach { g.episodes.addChunk(id, chunkOf(ep.locationBucket, it), it.startMs) }
+        return false
+    }
+
+    /** Pone una frase en el registro de su tipo y su hora (o crea uno). Devuelve cuál. */
+    suspend fun place(ctx: Context, k: Heard, line: SegmentLine): Long = lock.withLock {
+        val dao = ctx.graph.db.episodes()
+        val near = dao.between(line.startMs - 60 * 60_000L, line.startMs + 1)
+            .lastOrNull { it.sourceType == SourceType.MEDIA.name && it.locationBucket == label(k) && line.startMs - (it.endedAt ?: it.startedAt) < 10 * 60_000L }
+        val id = near?.id ?: dao.insert(EpisodeEntity(sourceType = SourceType.MEDIA.name, startedAt = line.startMs, endedAt = line.endMs, locationBucket = label(k),
+            ownerPresent = k == Heard.SELF, keepDecision = KeepDecision.KEEP.name, processingStatus = ProcessingStatus.DONE.name))
+        val l = if (k == Heard.TV) line.copy(speaker = label(k)) else line
+        rewriteLocked(ctx, id, (SegmentLine.fromJson(near?.segmentsJson) + l).sortedBy { it.startMs })
+        id
+    }
+
+    private fun summary(label: String, start: Long, end: Long, lines: List<SegmentLine>): String {
+        val mins = maxOf(1L, (end - start) / 60_000L)
+        val said = lines.map { it.text }.filter { !it.startsWith("(") }
+        return "## Resumen\n" + (if (said.isEmpty()) "$label, unos $mins min." else "$label, unos $mins min. «${said.first().take(140)}»")
+    }
+
     private fun prefix(k: Heard) = when (k) {
         Heard.SELF -> "[Hablando solo] Yo:"; Heard.VOICES -> "[Voces de fondo]"; else -> "[En la tele o un video]"
     }
@@ -78,19 +116,17 @@ object MediaMemory {
         // Sin texto (música, o sin cupo): una sola línea que se va alargando.
         val last = before.lastOrNull()
         val all = if (last != null && lines.size == 1 && last.text == lines[0].text) before.dropLast(1) + last.copy(endMs = end) else before + lines
-        val mins = maxOf(1L, (end - (open?.startedAt ?: start)) / 60_000L)
-        val said = all.map { it.text }.filter { !it.startsWith("(") }
-        val summary = "## Resumen\n" + (if (said.isEmpty()) "$label, unos $mins min." else "$label, unos $mins min. «${said.first().take(140)}»")
+        val summary = summary(label, open?.startedAt ?: start, end, all)
         dao.setSegments(id, SegmentLine.toJson(all), SegmentLine.transcript(all))
         dao.updateMessages(id, end, (open?.speechMs ?: 0) + lines.sumOf { it.endMs - it.startMs }, summary)
         if (chunk != null) g.episodes.addChunk(id, chunk, start)
         id
     }
 
-    suspend fun heard(ctx: Context, k: Heard, start: Long, end: Long, text: String?): Long =
-        append(ctx, SourceType.MEDIA, label(k), listOf(SegmentLine(start, end, if (k == Heard.SELF) "Yo" else label(k),
+    suspend fun heard(ctx: Context, k: Heard, start: Long, end: Long, text: String?, name: String = ""): Long =
+        append(ctx, SourceType.MEDIA, label(k), listOf(SegmentLine(start, end, if (k == Heard.SELF) "Yo" else name.ifBlank { label(k) },
             text ?: if (k == Heard.MUSIC) "(sonaba música)" else "(estuvo prendido; no lo pasé a texto)", null)),
-            text?.let { "${prefix(k)} $it" })
+            text?.let { "${prefix(k)} ${if (name.isBlank()) "" else "$name: "}$it" })
 
     private val useless = Regex("""^(?:no te|no tengo|no encontre|no pude|no puedo|perdon|internet esta|un momento)""")
     suspend fun talkedWithCuni(ctx: Context, asked: String, answered: String) {
@@ -190,6 +226,7 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
     @Volatile var fakeStt: ((FloatArray) -> String?)? = null
     private val buf = ArrayList<SpeechSegment>()
     private var kind = Heard.TV
+    private var like = ""
     private var lastAt = 0L
     @Volatile private var restUntil = 0L
 
@@ -200,8 +237,11 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
         if (k != Heard.SELF && (!s.rememberBackground || s.consentMode == ConsentMode.OWNER_ONLY)) return
         if (seg.durationMs < 700) return
         runCatching { exec.execute {
-            if (buf.isNotEmpty() && (k != kind || seg.startMs - buf.last().endMs > 20_000)) flush()
-            kind = k; buf += seg; lastAt = now()
+            // Voces que pueden ser distintas van en frases separadas: así «¿Quién era?» corrige una sola.
+            val m = ctx.graph.voices.classify(seg.embedding, seg.ownerSim)
+            val sounds = m?.let { "${it.kind}|${it.name}" } ?: if (seg.ownerSim >= 0.28f) "parecida a la tuya" else ""
+            if (buf.isNotEmpty() && (sounds != like || k != kind || seg.startMs - buf.last().endMs > 20_000)) flush()
+            kind = k; like = sounds; buf += seg; lastAt = now()
             if (buf.sumOf { it.durationMs } >= BLOCK_MS) flush()
         } }
     }
@@ -216,7 +256,9 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
             // Una orden a Cuni no es algo de fondo; voces sueltas sin texto no dicen nada.
             if (text != null && (VoiceCommands.isOnlyWake(text) || VoiceCommands.parse(text, true) != null)) return
             if (text == null && (k == Heard.SELF || k == Heard.VOICES)) return
-            runBlocking { MediaMemory.heard(ctx, k, start, end, text) }
+            val name = if (k == Heard.VOICES && like.startsWith("OTHER|")) like.substringAfter('|') else ""
+            val id = runBlocking { MediaMemory.heard(ctx, k, start, end, text, name) }
+            if (text != null) segs.forEach { s -> s.embedding?.let { ctx.graph.traces.add(id, s.startMs, s.endMs, it) } }
         }.onFailure { android.util.Log.w("Memorian", "fondo: ${it.message}") }
     }
 

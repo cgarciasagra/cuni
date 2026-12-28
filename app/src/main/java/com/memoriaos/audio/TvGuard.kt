@@ -20,6 +20,8 @@ class TvGuard {
         internal var lastKeptMs = NEVER
         internal var answering = false
         internal var known = false
+        /** Dijiste que esta voz es la tele. */
+        internal var taughtTv = false
     }
 
     /** Personas que Cuni ya conoce por la voz: nunca se toman como tele. */
@@ -40,7 +42,7 @@ class TvGuard {
     fun media(endMs: Long, durMs: Long) { if (endMs - durMs - ownerEndMs >= QUIET_MS) solo.addLast(longArrayOf(endMs, durMs)) }
 
     /** Registra una voz ajena y devuelve de quién es (null = muy corta para saberlo). */
-    fun foreign(startMs: Long, endMs: Long, emb: FloatArray?): Voice? {
+    fun foreign(startMs: Long, endMs: Long, emb: FloatArray?, taught: VoiceKind? = null): Voice? {
         voices.removeAll { startMs - it.lastMs > FORGET_MS }
         val dur = endMs - startMs
         val quiet = startMs - ownerEndMs >= QUIET_MS
@@ -50,6 +52,8 @@ class TvGuard {
             else for (i in emb.indices) v.sum[i] += emb[i]
             if (!v.known) v.known = knownVoices.any { it.size == v.sum.size && cos(v.sum, it) >= KNOWN_VOICE }
         }
+        if (taught == VoiceKind.OTHER) v?.let { it.known = true; it.taughtTv = false }
+        if (taught == VoiceKind.TV) v?.let { it.taughtTv = true; it.known = false }
         if (quiet && v?.known != true && !(v != null && startMs - v.lastTurnMs < ENGAGED_MS)) {
             solo.addLast(longArrayOf(endMs, dur)); v?.let { it.soloMs += dur }
         }
@@ -65,7 +69,7 @@ class TvGuard {
     }
 
     fun isBackground(v: Voice?): Boolean =
-        v != null && !v.known && v.soloMs >= BACKGROUND_MS && !(v.turns >= 3 && v.soloMs < 3 * BACKGROUND_MS)
+        v != null && !v.known && (v.taughtTv || (v.soloMs >= BACKGROUND_MS && !(v.turns >= 3 && v.soloMs < 3 * BACKGROUND_MS)))
 
     /** Parecido de esta huella con la voz de fondo más cercana (0 si no hay). */
     fun backgroundSimilarity(emb: FloatArray?): Float =

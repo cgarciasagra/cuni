@@ -40,6 +40,7 @@ class RawAudioJanitorWorker(ctx: Context, params: WorkerParameters) : CoroutineW
         }
         // Carpetas huérfanas (episodio borrado por el usuario o crash antes del insert).
         val ids = g.db.episodes().allIds().toSet()
+        g.traces.clean(ids, now)
         g.episodes.rawRoot.listFiles()?.forEach { dir ->
             val id = dir.name.removePrefix("ep_").toLongOrNull()
             if (id == null || id !in ids) dir.deleteRecursively()

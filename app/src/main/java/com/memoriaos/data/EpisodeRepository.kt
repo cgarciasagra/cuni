@@ -7,6 +7,7 @@ import com.memoriaos.audio.SpeechSegment
 import com.memoriaos.audio.Wav
 import com.memoriaos.core.AppSettings
 import com.memoriaos.core.RetentionPolicy
+import com.memoriaos.graph
 import com.memoriaos.nlp.Chunker
 import com.memoriaos.nlp.Extraction
 import com.memoriaos.nlp.SegmentLine
@@ -69,6 +70,7 @@ class EpisodeRepository(
             .put("owner", seg.isOwner).put("sim", seg.ownerSim.toDouble())
             .put("music", seg.musicScore.toDouble()).put("ls", seg.loudspeakerScore.toDouble())
         File(dir, "manifest.jsonl").appendText(meta.toString() + "\n")
+        seg.embedding?.let { e -> runCatching { ctx.graph.traces.add(episodeId, seg.startMs, seg.endMs, e) } }
         return wav.length()
     }
 
@@ -93,6 +95,7 @@ class EpisodeRepository(
     suspend fun commitDiscard(episodeId: Long, reason: String? = null) {
         // Sólo queda el motivo (para que el usuario sepa qué pasó); ni audio ni texto.
         db.episodes().commitResult(episodeId, transcript = null, summary = reason?.let { "Descartada: $it" }, decision = KeepDecision.DISCARD.name)
+        ctx.graph.traces.delete(episodeId)
         deleteRaw(episodeId) // lo descartado nunca se conserva, sin importar la política
     }
 
@@ -163,6 +166,7 @@ class EpisodeRepository(
     /** Borrar la charla completa: texto, resumen, pendientes, fragmentos de búsqueda, hechos y audio. */
     suspend fun deleteEpisode(episodeId: Long) {
         db.episodes().deleteIds(listOf(episodeId))
+        ctx.graph.traces.delete(episodeId)
         episodeDir(episodeId).deleteRecursively()
     }
 
@@ -200,14 +204,18 @@ class EpisodeRepository(
         val removed = lines.filter { it.startMs == startMs }
         if (removed.isEmpty()) return
         lines.removeAll { it.startMs == startMs }
-        removed.forEach { r -> r.file?.let { f ->
-            val base = File(episodeDir(episodeId), f)
-            base.delete(); File(base.path.removeSuffix(".wav") + ".txt").delete(); File(base.path.removeSuffix(".wav") + ".emb").delete()
-        } }
+        removed.forEach { dropAudio(episodeId, it) }
         saveLines(ep, lines)
     }
 
-    private suspend fun saveLines(ep: EpisodeEntity, lines: List<SegmentLine>) {
+    fun dropAudio(episodeId: Long, line: SegmentLine) { line.file?.let { f ->
+        val base = File(episodeDir(episodeId), f)
+        base.delete(); File(base.path.removeSuffix(".wav") + ".txt").delete(); File(base.path.removeSuffix(".wav") + ".emb").delete()
+    } }
+
+    suspend fun clearChunks(episodeId: Long) = db.chunks().deleteForEpisode(episodeId)
+
+    internal suspend fun saveLines(ep: EpisodeEntity, lines: List<SegmentLine>) {
         val episodeId = ep.id
         val transcript = SegmentLine.transcript(lines)
         val single = db.participants().personIdsForEpisode(episodeId).singleOrNull()
@@ -322,6 +330,7 @@ class EpisodeRepository(
     suspend fun purgePerson(personId: Long, includeVault: Boolean) {
         val episodeIds = db.participants().episodeIdsForPerson(personId)
         val vaultItems = db.vault().forPerson(personId)
+        val gone = db.persons().byId(personId)
         db.withTransaction {
             db.chunks().deleteForPerson(personId)
             db.actionItems().deleteForPerson(personId)
@@ -331,7 +340,9 @@ class EpisodeRepository(
             if (includeVault || vaultItems.isEmpty()) db.persons().delete(personId)
             else db.persons().byId(personId)?.let { db.persons().update(it.copy(consentStatus = ConsentStatus.EXCLUDED.name)) }
         }
-        episodeIds.forEach { episodeDir(it).deleteRecursively() }
+        episodeIds.forEach { episodeDir(it).deleteRecursively(); ctx.graph.traces.delete(it) }
+        gone?.let { ctx.graph.voices.forget(it.displayName) }
+        com.memoriaos.work.PersonVoices.file(ctx, personId).delete()
         if (includeVault) vaultItems.forEach { File(it.audioPath).delete() }
     }
 
@@ -339,7 +350,7 @@ class EpisodeRepository(
         val ids = db.episodes().idsInRange(fromMs, toMs)
         if (ids.isEmpty()) return
         db.episodes().deleteIds(ids)
-        ids.forEach { episodeDir(it).deleteRecursively() }
+        ids.forEach { episodeDir(it).deleteRecursively(); ctx.graph.traces.delete(it) }
     }
 }
 

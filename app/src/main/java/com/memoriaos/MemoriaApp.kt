@@ -37,6 +37,9 @@ class AppGraph(val app: Application) {
     val settings = AppSettings(app)
     val secrets = com.memoriaos.core.SecretStore(app)
     val models = ModelStore(app)
+    /** Las voces que le enseñaste (vos, la tele, otras personas) y cómo sonaba cada frase guardada. */
+    val voices by lazy { com.memoriaos.audio.VoiceMemory(java.io.File(app.filesDir, "voices/learned.bin")) }
+    val traces by lazy { com.memoriaos.audio.VoiceTraces(java.io.File(app.filesDir, "voice_traces")) }
     val profile: DeviceProfile by lazy { DeviceProfile.detect(app) }
     val db: MemoriaDatabase by lazy { MemoriaDatabase.build(app) }
     val ortEnv: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }

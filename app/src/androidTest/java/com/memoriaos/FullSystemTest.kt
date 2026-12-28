@@ -1119,6 +1119,70 @@ class FullSystemTest {
         C.fakeCall = null; C.autoCallMs = 12_000
     }
 
+    // ───────── 21i. «¿Quién era?»: aprende cada voz con una corrección y la próxima ya sabe dónde va ─────────
+    @Test fun t21i_aprende_las_voces() = runBlocking {
+        val M = com.memoriaos.work.MediaMemory; val T = com.memoriaos.work.VoiceTeacher
+        g.voices.forgetAll()
+        ctx.getSharedPreferences("voice_teacher", Context.MODE_PRIVATE).edit().clear().commit()
+        val real = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
+        // Como en un teléfono donde la voz grabada no alcanza: tu voz no se reconoce nunca.
+        val stranger = OwnerVoiceAnchor(SpeakerEmbedder.l2(FloatArray(real.embedding.size) { if (it % 2 == 0) 1f else -1f }), 0.52f)
+        val vad = SileroVad(g.ortEnv, g.models.sileroVad); val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
+        val base = System.currentTimeMillis() - 20 * 60_000
+        val f = FloatArray(FRAME_SAMPLES)
+        /** Escucha un audio y devuelve (charlas abiertas, líneas de fondo nuevas con su registro). */
+        fun hear(minute: Int, file: String): Pair<Int, List<Pair<String, com.memoriaos.nlp.SegmentLine>>> {
+            val start = base + minute * 60_000L
+            val bg = com.memoriaos.work.BackgroundMemory(ctx); var n = 0
+            bg.fakeStt = { "frase de prueba numero $minute parte ${n++}" }
+            var chats = 0
+            val sink = object : EpisodeSink {
+                override fun onConversationStarted(startedAtMs: Long, forced: Boolean): Long { chats++; return -1L }
+                override fun onSegment(episodeId: Long, segment: SpeechSegment) {}
+                override fun onConversationEnded(episodeId: Long, endedAtMs: Long, ownerPresent: Boolean, speechMs: Long) {}
+                override fun canAcceptMoreAudio() = true
+            }
+            val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, stranger, LoudspeakerDetector(), { false }, sink, start, {}, {})
+            p.learned = g.voices
+            p.onBackground = { seg, k -> bg.offer(seg, k) }
+            fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
+            feed(audio(file)); feed(FloatArray(16_000)); p.flush(); bg.close(); Thread.sleep(2_500)
+            return chats to runBlocking { g.db.episodes().between(start - 3_600_000, start + 60_000) }.filter { it.sourceType == "MEDIA" }
+                .flatMap { e -> com.memoriaos.nlp.SegmentLine.fromJson(e.segmentsJson).filter { "numero $minute " in it.text }.map { "${e.id}|${e.locationBucket}" to it } }
+        }
+        fun where(text: String) = runBlocking { g.db.episodes().between(base - 3_600_000, System.currentTimeMillis()) }.filter { it.sourceType == "MEDIA" }
+            .filter { e -> com.memoriaos.nlp.SegmentLine.fromJson(e.segmentsJson).any { it.text == text } }.map { it.locationBucket }
+        val solo = M.label(AudioFilterPipeline.Heard.SELF); val fondo = M.label(AudioFilterPipeline.Heard.VOICES); val tele = M.label(AudioFilterPipeline.Heard.TV)
+
+        val a = hear(0, "sim/conv_1_yo.wav"); val b = hear(1, "sim/conv_3_yo.wav")
+        check("voz_mal_grabada_va_al_fondo", a.first == 0 && a.second.isNotEmpty() && b.second.isNotEmpty() && a.second.all { it.first.endsWith(fondo) }, "$a $b")
+        check("cuni_pregunta_quien_era", T.question(ctx) != null)
+        val (ep, line) = a.second.first()
+        val r = T.teach(ctx, ep.substringBefore('|').toLong(), line, false, com.memoriaos.audio.VoiceKind.ME)
+        check("era_yo_corrige_y_aprende", r.learned && where(line.text) == listOf(solo), "aprendio=${r.learned} ${where(line.text)}")
+        check("corrige_las_parecidas", r.others >= 1 && where(b.second.first().second.text) == listOf(solo), "otras=${r.others} ${where(b.second.first().second.text)}")
+        val c = hear(3, "sim/conv_3_yo.wav")
+        check("la_proxima_ya_sabe_que_sos_vos", c.first == 1 || (c.second.isNotEmpty() && c.second.all { it.first.endsWith(solo) }), "$c")
+        val d = hear(4, "sim/conv_2_otro.wav")
+        check("no_confunde_a_otro_con_vos", d.first == 0 && d.second.isNotEmpty() && d.second.none { it.first.endsWith(solo) }, "$d")
+        // Otra persona, con nombre: la próxima vez la nombra.
+        val juan = d.second.first()
+        val r2 = T.teach(ctx, juan.first.substringBefore('|').toLong(), juan.second, false, com.memoriaos.audio.VoiceKind.OTHER, "Ramiro")
+        val e2 = hear(5, "sim/conv_2_otro.wav")
+        check("aprende_a_otra_persona", r2.learned && e2.second.isNotEmpty() && e2.second.all { it.second.speaker == "Ramiro" }, "$e2")
+        // La misma voz marcada como tele: vale lo último que dijiste.
+        val x = e2.second.first()
+        val r3 = T.teach(ctx, x.first.substringBefore('|').toLong(), x.second, false, com.memoriaos.audio.VoiceKind.TV)
+        val h = hear(6, "sim/conv_2_otro.wav")
+        check("aprende_la_tele_y_vale_lo_ultimo", r3.learned && h.first == 0 && h.second.isNotEmpty() && h.second.all { it.first.endsWith(tele) }, "$h")
+        check("se_busca_en_su_lugar_nuevo", g.queryEngine.retrieve(line.text).any { it.text.startsWith("[Hablando solo]") })
+        val saved = com.memoriaos.audio.VoiceMemory(java.io.File(ctx.filesDir, "voices/learned.bin")).voices
+        check("lo_aprendido_queda_guardado", saved.size == g.voices.voices.size && saved.isNotEmpty(), saved.map { "${it.kind} ${it.name} ${it.count}" })
+        g.voices.forgetAll()
+        check("se_puede_olvidar", com.memoriaos.audio.VoiceMemory(java.io.File(ctx.filesDir, "voices/learned.bin")).voices.isEmpty())
+        vad.close(); emb.close()
+    }
+
     @Test fun t22_rendimiento() {
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         qa("INFO memoria_total_pss=${mi.totalPss / 1024} MB")

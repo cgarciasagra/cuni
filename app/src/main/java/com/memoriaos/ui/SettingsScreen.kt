@@ -221,7 +221,19 @@ internal fun MainActivity.SettingsScreen() {
         }
         item {
             SectionLabel("Tu voz")
+            var learnedVoices by remember { mutableStateOf(graph.voices.voices) }
+            var forgetVoices by remember { mutableStateOf(false) }
+            if (forgetVoices) AlertDialog(onDismissRequest = { forgetVoices = false }, title = { Text("¿Olvidar las voces?") },
+                text = { Text("Cuni olvida lo que le enseñaste con «¿Quién era?». Tu voz registrada y tus charlas quedan.") },
+                confirmButton = { TextButton(onClick = { graph.voices.forgetAll(); learnedVoices = emptyList(); forgetVoices = false }) { Text("Olvidar") } },
+                dismissButton = { TextButton(onClick = { forgetVoices = false }) { Text("Cancelar") } })
             SettingGroup {
+                SettingRow("Voces que aprendí", if (learnedVoices.isEmpty()) "Todavía ninguna. En Charlas, tocá «¿Quién era?» y elegí"
+                    else learnedVoices.groupBy { it.kind }.entries.joinToString(" · ") { (k, v) -> when (k) {
+                        com.memoriaos.audio.VoiceKind.ME -> "vos (${v.sumOf { it.count }})"; com.memoriaos.audio.VoiceKind.TV -> "tele (${v.sumOf { it.count }})"
+                        else -> v.map { it.name.ifBlank { "otra persona" } }.distinct().joinToString() } } + ". Tocá para olvidarlas",
+                    res = R.drawable.ic_mic, onClick = if (learnedVoices.isEmpty()) null else ({ forgetVoices = true }))
+                Divider()
                 SettingRow(if (enrolled) "Voz registrada" else "Registrar mi voz",
                     if (enrolled) "Volvé a grabarla si cambió tu voz o si no te reconoce bien" else "45 segundos. Necesario para empezar a escuchar",
                     res = R.drawable.ic_mic,

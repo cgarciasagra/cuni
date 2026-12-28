@@ -149,6 +149,7 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
             val doubtful = segs.filter { !it.isOwner }
             val mine = segs.filter { it.isOwner }.map { it.startMs }.toMutableSet()
             mine += ownerAmong(doubtful, doubtful.map { readEmb(embFile(it)) }, anchor).map { it.startMs }
+            mine += doubtful.filter { g.voices.classify(readEmb(embFile(it)))?.kind == com.memoriaos.audio.VoiceKind.ME }.map { it.startMs }
             val others = segs.filter { it.startMs !in mine }
             val embs = others.map { readEmb(embFile(it)) }
             val labels = SpeakerClustering.cluster(embs)
