@@ -233,14 +233,16 @@ class VoiceCommandDetector(
         // Segunda pasada precisa: si parece una orden ("Cuni…", algo parecido, o justo después de "Te escucho"),
         // el MISMO audio se reconoce con Whisper Large de Cloudflare (si lo cargaste y hay internet). Sólo viajan las órdenes.
         var precise = false
-        if (engine == "Whisper" && text.isNotBlank() && (VoiceCommands.mentionsWake(text) || VoiceCommands.maybeWake(text) || inWake(startWall)) &&
+        // «Cuni» sola ya está entendida: no hay nada que afinar (y la nube le inventaba un pedido).
+        val onlyWake = VoiceCommands.isOnlyWake(text) || (shortPhrase && VoiceCommands.soundsLikeWake(text))
+        if (!onlyWake && engine == "Whisper" && text.isNotBlank() && (VoiceCommands.mentionsWake(text) || VoiceCommands.maybeWake(text) || inWake(startWall)) &&
             g.settings.cloudflareAccountId.isNotBlank() && g.secrets.has(SttFactory.TOKEN_KEY) && SttFactory.online(ctx)) {
             val better = runCatching {
                 runBlocking { kotlinx.coroutines.withTimeoutOrNull(4_500) {
                     g.secrets.get(SttFactory.TOKEN_KEY)?.let { CloudflareStt(g.settings.cloudflareAccountId, it, CLOUD_PROMPT, 4_500).transcribe(pcm) }
                 } }
             }.getOrNull()?.trim()
-            if (!better.isNullOrBlank() && !VoiceCommands.looksLikePromptEcho(better)) { trace?.invoke("precisa: «$text» → «$better»"); text = better; precise = true }
+            if (!better.isNullOrBlank() && !VoiceCommands.looksLikePromptEcho(better) && VoiceCommands.plausible(better, samples.size / 16L)) { trace?.invoke("precisa: «$text» → «$better»"); text = better; precise = true }
         }
         val sttMs = System.currentTimeMillis() - endedAt
         val audioMs = samples.size / 16L
@@ -300,7 +302,8 @@ class VoiceCommandDetector(
         const val WAIT_MS = 200L
         const val POLL_MS = 80L
         const val MAX_SAMPLES = 15 * 16_000
-        const val CLOUD_PROMPT = "Cuni, ¿qué hora es? Cuni, recordame mañana a las 9 llamar a Juan. Cuni, mandale un WhatsApp a mamá. Cuni, haceme un resumen."
+        // Sólo vocabulario, sin frases completas: con audios cortos el modelo las repetía como si las hubieras dicho.
+        const val CLOUD_PROMPT = "Cuni, recordame, acordate, WhatsApp, mamá, Juan, pastilla, resumen."
 
         /** Frases de menos de 1,5 s: 0,5 s de silencio antes y 1 s después (el reconocedor no entiende audios tan cortos). */
         fun padShort(x: FloatArray): FloatArray {

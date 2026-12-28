@@ -189,7 +189,8 @@ class ListenActivity : ComponentActivity() {
                     kotlinx.coroutines.withTimeoutOrNull(if (com.memoriaos.stt.GoogleStt.usable()) 3_500 else 9_000) {
                         com.memoriaos.stt.CloudflareStt(g.settings.cloudflareAccountId, token, com.memoriaos.service.VoiceCommandDetector.CLOUD_PROMPT, 9_000).transcribe(audio)
                     }
-                }.getOrNull()?.trim()?.takeIf { it.isNotBlank() && !com.memoriaos.nlp.VoiceCommands.looksLikePromptEcho(it) }?.let { google.cancel(); return it }
+                }.getOrNull()?.trim()?.takeIf { it.isNotBlank() && !com.memoriaos.nlp.VoiceCommands.looksLikePromptEcho(it) &&
+                    com.memoriaos.nlp.VoiceCommands.plausible(it, audio.size / 16L) }?.let { google.cancel(); return it }
             }
         }
         google.await()?.let { return it }
@@ -209,6 +210,13 @@ class ListenActivity : ComponentActivity() {
 
     /** Se responde acá mismo, en grande y en voz alta. Sólo un mensaje de WhatsApp/mail necesita abrir la app. */
     private fun deliver(text: String) {
+        // Dijiste sólo «Cuni»: te sigo escuchando.
+        if (com.memoriaos.nlp.VoiceCommands.isOnlyWake(text)) {
+            status.value = "Te escucho, decime."
+            graph.tts.speak("Te escucho, decime.")
+            window.decorView.postDelayed({ start() }, 2_200)
+            return
+        }
         done = true
         heard.value = "«$text»"
         status.value = "Pensando…"

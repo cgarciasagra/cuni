@@ -225,6 +225,9 @@ class LogicTest {
         assertTrue(V.parse("Che Cuny, decime la hora", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)
         assertEquals(com.memoriaos.nlp.VoiceCommands.Command.StopPerson(null, false), V.parse("listo Cuni.", true))
         assertTrue(V.isOnlyWake("Cuni.")); assertTrue(V.isOnlyWake("¿Kuni?"))
+        // «Cuni» sola (0,6 s) no puede ser "Cuni, ¿qué hora es?"; dicha de verdad (1,1 s o más), sí.
+        assertFalse(V.plausible("Cuni, ¿qué hora es?", 600)); assertFalse(V.plausible("Cuni, ¿qué hora es?", 900))
+        assertTrue(V.plausible("Cuni, ¿qué hora es?", 1_100)); assertTrue(V.plausible("Cuni", 300))
         assertEquals(null, V.parse("Coni vino ayer a casa", true))
         assertEquals(null, V.parse("Pusimos la cuna del bebé", true))
         assertTrue(V.parse("Memoriax, ¿qué hora es?", true) is com.memoriaos.nlp.VoiceCommands.Command.Ask)   // el nombre anterior sigue andando

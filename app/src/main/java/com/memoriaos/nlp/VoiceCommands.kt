@@ -59,6 +59,16 @@ object VoiceCommands {
         return text.substring(m.range.last + 1).replace(Regex("[\\s,.!?¿¡:]"), "").isEmpty()
     }
 
+    /**
+     * ¿Vale lo que devolvió el reconocedor de la nube? Con audios muy cortos inventa una frase entera: "Cuni" solo volvía
+     * como "Cuni, ¿qué hora es?". Se rechaza si trae más palabras de las que entran en lo que duró la voz.
+     */
+    fun plausible(text: String, speechMs: Long): Boolean {
+        val words = TextNorm.tokens(text).size
+        return words <= 1 || words <= speechMs / 1_000.0 * MAX_WORDS_PER_SEC
+    }
+    private const val MAX_WORDS_PER_SEC = 4.0
+
     /** Empieza con algo PARECIDO a «Cuni» ("Memoria", "Mi moriax", "Memorial"): vale la pena reconocerlo con más precisión. */
     private val maybeWakeRe = Regex("""^\s*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?(?:memo\p{L}*|mi\s*mor\p{L}*|me\s+mor\p{L}*|nemor\p{L}*|[ck]u+n\p{L}{0,2}|[ck]oon\p{L}*|[gt]uni)\b""", RegexOption.IGNORE_CASE)
     fun maybeWake(text: String) = maybeWakeRe.containsMatchIn(text)

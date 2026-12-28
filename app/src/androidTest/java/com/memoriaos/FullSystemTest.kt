@@ -976,6 +976,14 @@ class FullSystemTest {
         d.offer(com.memoriaos.audio.SpeechSegment(end - 100, end, FloatArray(2_000 * 16) { 0.3f }, 0f, 0.9f, 0.8f, true, 0.1f))
         kotlinx.coroutines.delay(4_500)
         check("pausa_en_el_medio_no_corta", acts.size == 1 && com.memoriaos.service.CommandLog.entries.value.size == 1, "${acts.size} pedidos=$asked ${com.memoriaos.service.CommandLog.entries.value.map { it.text }}")
+        // «Cuni» sola contesta "Te escucho": nunca un pedido inventado (la hora).
+        acts.clear(); com.memoriaos.service.CommandLog.clear()
+        piece(600)
+        kotlinx.coroutines.delay(4_000)
+        val alone = com.memoriaos.service.CommandLog.entries.value.firstOrNull()
+        val V = com.memoriaos.nlp.VoiceCommands
+        check("cuni_sola_no_dice_la_hora", acts.isEmpty() && alone?.outcome?.startsWith("Te escucho") == true &&
+            !V.plausible("Cuni, ¿qué hora es?", 600) && V.plausible("Cuni, ¿qué hora es?", 1_200), "${alone?.text} → ${alone?.outcome} $acts")
         d.close()
         com.memoriaos.service.CommandLog.clear()
     }
