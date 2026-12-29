@@ -1049,7 +1049,7 @@ class FullSystemTest {
     }
 
     // ───────── 21h. Recordar todo (por tipo), alarmas que no se pierden y ayuda aunque no contestes ─────────
-    @Test fun t21h_memoria_alarmas_y_ayuda() = runBlocking {
+    @Test fun t21h_memoria_alarmas_y_ayuda() = runBlocking<Unit> {
         val M = com.memoriaos.work.MediaMemory
         fun kinds(id: Long) = runBlocking { g.db.episodes().byId(id) }?.let { M.category(it) to M.title(it) }
         // La cascada real: la tele sola va a la memoria de fondo y no a las charlas.
