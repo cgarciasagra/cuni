@@ -136,7 +136,7 @@ object VoiceCommands {
         "por", "recordame", "acordate", "anota", "anotame", "decime", "contame", "mandale", "llama", "llamala", "llamalo", "poneme", "haceme", "sabes",
         "hay", "tengo", "tome", "buscame", "explicame", "charlemos", "ayuda", "estacione")
     /** "Cuni, ayuda": pedidos de UNA palabra. Antes no se entendían por voz. */
-    private val oneWordRequests = setOf("ayuda", "ayudame", "auxilio", "socorro", "emergencia", "charlemos", "charlamos", "gracias", "chau", "clima", "hora", "fecha")
+    private val oneWordRequests = setOf("ayuda", "ayudame", "ayudenme", "auxilio", "socorro", "emergencia", "charlemos", "charlamos", "gracias", "chau", "clima", "hora", "fecha")
     private fun firstWordWake(text: String): String? {
         val words = text.trim().trimStart('¿', '¡').split(Regex("\\s+"))
         if (words.size < 2) return null

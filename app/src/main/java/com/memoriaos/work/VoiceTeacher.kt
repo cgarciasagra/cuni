@@ -59,14 +59,15 @@ object VoiceTeacher {
         val gone: Boolean
         if (ep.sourceType == SourceType.MEDIA.name) gone = move(ctx, episodeId, hit, kind, who)
         else {
-            gone = false
+            gone = kind == VoiceKind.TV && hit.size == lines.size
             when (kind) {
                 VoiceKind.ME -> g.episodes.claimAsMine(episodeId, line.speaker, if (all) null else line.startMs, g.models, g.ortEnv)
                 VoiceKind.OTHER -> g.episodes.saveLines(ep, lines.map { if (it in hit) it.copy(speaker = who.ifBlank { "Otra persona" }) else it })
                 VoiceKind.TV -> {
                     // No era parte de la charla: pasa a «Tele o video», sin su audio.
                     hit.forEach { l -> val id = MediaMemory.place(ctx, Heard.TV, l.copy(file = null)); g.traces.move(episodeId, id, l.startMs, l.endMs); g.episodes.dropAudio(episodeId, l) }
-                    g.episodes.saveLines(ep, lines - hit.toSet())
+                    // Si toda la «charla» era la tele, no queda una charla vacía.
+                    if (gone) g.episodes.deleteEpisode(episodeId) else g.episodes.saveLines(ep, lines - hit.toSet())
                 }
             }
         }

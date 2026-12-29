@@ -138,13 +138,16 @@ class VoiceCommandDetector(
         return SttFactory.online(ctx) && ((g.settings.cloudflareAccountId.isNotBlank() && g.secrets.has(SttFactory.TOKEN_KEY)) || SttFactory.groqReady(g.settings, g.secrets))
     }
 
+    /** El último intento con la nube falló (sin conexión real, clave, cupo): una orden tuya se entiende en el teléfono, aunque tarde. */
+    @Volatile private var cloudDown = false
+
     /** Cloudflare primero (no cuenta pedidos); si falla, Groq. null = nada confiable. */
     private suspend fun cloud(pcm: FloatArray, speechMs: Long): String? {
         val g = ctx.graph
         fun ok(t: String?) = t?.trim()?.takeIf { it.isNotBlank() && !it.contains("mamá, Juan, pastilla", true) &&
             (VoiceCommands.isOnlyWake(it) || !VoiceCommands.looksLikePromptEcho(it)) && VoiceCommands.plausible(it, speechMs) }
         // En su propia tarea: una conexión trabada no se puede cortar, pero sí dejar de esperarla.
-        fun start(block: suspend () -> String?) = aheadScope.async(kotlinx.coroutines.Dispatchers.IO) { runCatching { ok(block()) }.getOrNull() }
+        fun start(block: suspend () -> String?) = aheadScope.async(kotlinx.coroutines.Dispatchers.IO) { runCatching { block().also { cloudDown = false } }.onFailure { if (it !is kotlinx.coroutines.CancellationException) cloudDown = true }.getOrNull().let(::ok) }
         fakeCloud?.let { f -> return kotlinx.coroutines.withTimeoutOrNull(CLOUD_MS) { start { f(pcm) }.await() } }
         val token = if (g.settings.cloudflareAccountId.isNotBlank()) g.secrets.get(SttFactory.TOKEN_KEY) else null
         val first = token?.let { t -> start { CloudflareStt(g.settings.cloudflareAccountId, t, CLOUD_PROMPT, CLOUD_MS.toInt()).transcribe(pcm) } }
@@ -296,8 +299,8 @@ class VoiceCommandDetector(
         val got = runCatching { runBlocking { if (ahead != null) ahead.await() else hear(pcm, samples.size / 16L, sure) } }.getOrNull()
         var engine = got?.engine ?: "Google"
         var text = got?.text.orEmpty()
-        // Con internet no se usa el Whisper del teléfono: tardaba ~20 s y entendía peor.
-        if (text.isBlank() && !cloudReady()) {
+        // Con internet no se usa el Whisper del teléfono (tardaba ~20 s y entendía peor), salvo que la nube esté fallando.
+        if (text.isBlank() && (!cloudReady() || (sure && cloudDown))) {
             engine = "Whisper"
             val s = ensureLoaded() ?: return
             val prompt = if (usingBase) PROMPT else null

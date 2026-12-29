@@ -196,6 +196,8 @@ internal fun MainActivity.SettingsScreen() {
     LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp)) {
         item {
             ScreenHeader("Ajustes")
+            CheckupCard()
+            Spacer(Modifier.height(12.dp))
             MCard(onClick = { showGuide.value = true }, color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconBadge(res = R.drawable.ic_wave, tint = MaterialTheme.colorScheme.secondary)
@@ -449,7 +451,7 @@ internal fun MainActivity.SettingsScreen() {
             fun ask(vararg perms: String) = androidx.core.app.ActivityCompat.requestPermissions(this@SettingsScreen, arrayOf(*perms), 4711)
             MCard {
                 Text("Persona de confianza", style = MaterialTheme.typography.titleSmall)
-                Text("«Cuni, ayuda» o «Cuni, llamá a mi hija» la llama (después de preguntarte). Los avisos van a ella.",
+                Text("«Cuni, ayuda» o «Cuni, llamá a mi hija» la llama, después de preguntarte. Si pediste ayuda y no contestás en unos segundos, la llama igual. Los avisos van a ella.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(tName, { tName = it; s.trustedName = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Nombre (ej.: Laura, mi hija)") })
                 OutlinedTextField(tPhone, { tPhone = it; s.trustedPhone = it }, Modifier.fillMaxWidth().padding(top = 4.dp), singleLine = true, label = { Text("Teléfono") },

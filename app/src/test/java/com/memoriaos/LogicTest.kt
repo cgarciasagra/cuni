@@ -320,4 +320,20 @@ class LogicTest {
         assertEquals(java.time.LocalDate.of(2026, 12, 25), M.dayIn("qué vi el viernes", today))
         assertEquals(today, M.dayIn("qué dijeron en la tele", today))
     }
+
+    @Test fun helpWords() {
+        val H = com.memoriaos.work.HelpWords
+        for (q in listOf("ayuda", "Ayuda por favor", "necesito ayuda", "Ayudame, por favor, ya", "me caí", "me caí y no me puedo levantar", "no puedo respirar", "me duele mucho el pecho", "me siento muy mal", "¡Auxilio!"))
+            assertEquals(q, com.memoriaos.work.HelpWords.Need.TRUSTED, H.need(q))
+        for (q in listOf("llamá al 911", "llamá a una ambulancia", "necesito una ambulancia", "llamá a emergencias", "llamá a la policía"))
+            assertEquals(q, com.memoriaos.work.HelpWords.Need.SERVICES, H.need(q))
+        for (q in listOf("necesito ayuda con la tarea de mi nieto", "ayer me caí en la calle", "qué hago si me caí", "llamá a Laura", "recordame llamar a la ambulancia mañana", "me ayudás con una receta", "quién inventó la ambulancia"))
+            assertNull(q, H.need(q))
+        for (q in listOf("sí", "dale", "Sí, por favor, llamá a la ambulancia ya", "no puedo respirar", "no me puedo levantar", "no aguanto más", "ayuda", "llamala"))
+            assertEquals(q, com.memoriaos.work.HelpWords.Reply.YES, H.reply(q))
+        for (q in listOf("no", "No, estoy bien", "no gracias", "falsa alarma", "dejá", "no llames, fue un error de la tele"))
+            assertEquals(q, com.memoriaos.work.HelpWords.Reply.NO, H.reply(q))
+        for (q in listOf("no estoy bien", "no sé")) assertEquals(q, com.memoriaos.work.HelpWords.Reply.UNCLEAR, H.reply(q))
+        for (q in listOf("en el partido de ayer no hubo ningún gol", "el presidente dijo que sí iba a viajar mañana", "no sé qué va a pasar con el dólar")) assertNull(q, H.reply(q))
+    }
 }

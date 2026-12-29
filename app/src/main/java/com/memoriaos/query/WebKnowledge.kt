@@ -57,10 +57,11 @@ object WebKnowledge {
     }
 
     suspend fun answer(ask: Ask): String = withContext(Dispatchers.IO) {
+        failed.set(false)
         when (ask) {
             is Ask.Age, is Ask.Born, is Ask.Died -> {
                 val who = when (ask) { is Ask.Age -> ask.who; is Ask.Born -> ask.who; is Ask.Died -> ask.who; else -> "" }
-                val p = findPerson(who) ?: return@withContext "Entendí «$who» y no lo encontré en Wikipedia. ¿Me lo repetís con nombre y apellido?"
+                val p = findPerson(who) ?: return@withContext if (failed.get()) CUT else "Entendí «$who» y no lo encontré en Wikipedia. ¿Me lo repetís con nombre y apellido?"
                 val birth = p.birth ?: return@withContext "Encontré a ${p.label}, pero no figura su fecha de nacimiento."
                 // Si el nombre vino mal escrito, se dice a quién se encontró, para que puedas corregir.
                 (if (p.guessed && TextNorm.normalize(p.label) != TextNorm.normalize(who)) "Entendí «$who»; supongo que es ${p.label}. " else "") + when (ask) {
@@ -70,9 +71,11 @@ object WebKnowledge {
                     else -> ageText(p.label, p.desc, birth, p.death)
                 }
             }
-            is Ask.WhoWhat -> summary(ask.what) ?: "No encontré «${ask.what}» en Wikipedia."
+            is Ask.WhoWhat -> summary(ask.what) ?: if (failed.get()) CUT else "No encontré «${ask.what}» en Wikipedia."
         }
     }
+
+    private const val CUT = "No pude consultar Wikipedia ahora. Probá de nuevo en un momento."
 
     // ───────── Wikidata ─────────
     data class Person(val id: String, val label: String, val desc: String?, val birth: LocalDate?, val death: LocalDate?, val birthPlace: String?, val guessed: Boolean = false)
@@ -147,11 +150,23 @@ object WebKnowledge {
         return sentences.take(2).joinToString(" ")
     }
 
-    private fun getJson(url: String): JSONObject? = runCatching {
+    /** Hubo un corte al consultar (no es lo mismo que "no existe"). */
+    private val failed = ThreadLocal.withInitial { false }
+    private fun getJson(url: String): JSONObject? {
+        fetch(url).let { (json, retry) -> if (json != null || !retry) return json }
+        Thread.sleep(700)
+        return fetch(url).let { (json, retry) -> if (json == null && retry) failed.set(true); json }
+    }
+
+    /** (respuesta, conviene reintentar). */
+    private fun fetch(url: String): Pair<JSONObject?, Boolean> = runCatching {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 8_000; c.readTimeout = 10_000
         c.setRequestProperty("User-Agent", "Cuni/0.1 (asistente personal Android; uso individual)")
         c.setRequestProperty("Accept", "application/json")
-        try { if (c.responseCode != 200) null else JSONObject(c.inputStream.bufferedReader().readText()) } finally { c.disconnect() }
-    }.getOrNull()
+        try {
+            val code = c.responseCode
+            if (code == 200) JSONObject(c.inputStream.bufferedReader().readText()) to false else null to (code == 429 || code >= 500)
+        } finally { c.disconnect() }
+    }.getOrDefault(null to true)
 }

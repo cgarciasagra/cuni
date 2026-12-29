@@ -36,8 +36,9 @@ private fun nameOf(ctx: Context) = ctx.graph.settings.ownerName.takeIf { it.isNo
 
 // ═════════════════════════ "Cuni, ayuda" / "Cuni, llamá a Laura" ═════════════════════════
 object CallHelper {
-    data class Target(val name: String?, val emergency: Boolean)
-    data class Pending(val label: String, val phone: String, val until: Long, val emergency: Boolean = false)
+    data class Target(val name: String?, val emergency: Boolean, val services: Boolean = false)
+    data class Pending(val label: String, val phone: String, val until: Long, val emergency: Boolean = false, val id: Long = ids.incrementAndGet())
+    private val ids = java.util.concurrent.atomic.AtomicLong()
 
     @Volatile var pending: Pending? = null
         private set
@@ -60,25 +61,28 @@ object CallHelper {
         scope.launch {
             delay(2_500)
             while (app.graph.tts.isSpeaking) delay(300)
-            pending?.let { if (it === p || it.phone == p.phone) pending = it.copy(until = System.currentTimeMillis() + autoCallMs + 3_000) } ?: return@launch
+            // Sólo si sigue siendo ESTE pedido: si lo cancelaste y volviste a pedir, el nuevo tiene su propia espera.
+            pending?.takeIf { it.id == p.id }?.let { pending = it.copy(until = System.currentTimeMillis() + autoCallMs + 3_000) } ?: return@launch
             delay(autoCallMs)
             val still = pending ?: return@launch
-            if (still.phone != p.phone || !still.emergency) return@launch
+            if (still.id != p.id) return@launch
             pending = null
-            if (still.phone == "911") { dialNotice(app, still); say(app, "No te escuché. Tocá la pantalla para llamar al 911, o decime de nuevo: Cuni, ayuda.") }
+            val s = app.graph.settings
+            if (still.phone == "911") {
+                dialNotice(app, still)
+                // Pediste el 911 y no contestaste: a tu persona de confianza sí se la puede llamar.
+                if (s.trustedPhone.isNotBlank()) s.trustedName.ifBlank { "tu persona de confianza" }.let { who -> place(app, Pending(who, s.trustedPhone, 0L), "No te escuché. Llamo a $who.") }
+                else say(app, "No te escuché. Tocá la pantalla para llamar al 911, o decime de nuevo: Cuni, ayuda.")
+            }
             else place(app, still, "No te escuché. Llamo a ${still.label}.")
         }
     }
 
-    private val emergency = Regex("""^(?:ayuda|ayudame|auxilio|socorro|necesito ayuda|me cai|me siento (?:muy )?mal|emergencia|llama a (?:una )?ambulancia)$""")
     private val call = Regex("""^(?:llama(?:le|la|lo)?|llamame|llamar|comunicame con|marcale|marca)\s+(?:a\s+)?(.{2,40})$""")
     private val family = Regex("""^(?:mi |a mi )?(?:hija|hijo|familia|familiar|nieta|nieto|esposa|esposo|mujer|marido|hermana|hermano|alguien|mi persona de confianza)$""")
-    private val yes = Regex("""\b(?:si|dale|llama|llamala|llamalo|por favor|obvio|claro|bueno)\b""")
-    private val no = Regex("""\b(?:no|deja|cancela|nada|estoy bien|falsa alarma)\b""")
-
     fun parse(text: String): Target? {
         val n = norm(text)
-        if (emergency.matches(n)) return Target(null, true)
+        HelpWords.need(text)?.let { return Target(null, true, it == HelpWords.Need.SERVICES) }
         val m = call.find(n) ?: return null
         val who = m.groupValues[1].removePrefix("a ").trim()
         return Target(who, false)
@@ -91,7 +95,7 @@ object CallHelper {
         val wantsTrusted = t.emergency || t.name == null || family.matches(t.name) ||
             (s.trustedName.isNotBlank() && TextNorm.normalize(t.name).contains(TextNorm.normalize(s.trustedName.split(' ').first())))
         val until = System.currentTimeMillis() + 20_000
-        if (wantsTrusted && hasTrusted) {
+        if (wantsTrusted && hasTrusted && !t.services) {
             val label = s.trustedName.ifBlank { "tu persona de confianza" }
             pending = Pending(label, s.trustedPhone, until, t.emergency)
             if (t.emergency) callIfNoAnswer(ctx, pending!!)
@@ -100,7 +104,7 @@ object CallHelper {
         if (t.emergency) {
             pending = Pending("emergencias", "911", until, true)
             callIfNoAnswer(ctx, pending!!)
-            return "No tengo una persona de confianza cargada. ¿Llamo al 911?"
+            return if (t.services) "¿Llamo al 911?" else "No tengo una persona de confianza cargada. ¿Llamo al 911?"
         }
         val phone = MessageComposer.lookup(ctx, t.name!!)?.phone
             ?: return "No encontré a ${t.name} en tus contactos. Podés cargar una persona de confianza en Ajustes, en Cuidado."
@@ -113,13 +117,12 @@ object CallHelper {
     fun onReply(ctx: Context, text: String): Boolean {
         val p = pending ?: return false
         if (System.currentTimeMillis() > p.until) { pending = null; return false }
-        val n = " ${norm(text)} "
-        // Vale cualquier voz, pero sólo una respuesta corta: una frase de la tele con un "no" en el medio no cancela la ayuda.
-        if (n.trim().split(' ').size > 5) return false
-        return when {
-            no.containsMatchIn(n) && !Regex("""\bno se\b""").containsMatchIn(n) -> { pending = null; say(ctx, "Bueno, no llamo."); true }
-            yes.containsMatchIn(n) -> { pending = null; place(ctx, p); true }
-            else -> false
+        return when (HelpWords.reply(text)) {
+            HelpWords.Reply.NO -> { pending = null; say(ctx, "Bueno, no llamo."); true }
+            HelpWords.Reply.YES -> { pending = null; place(ctx, p); true }
+            // No se sabe: se repite la pregunta y la espera sigue corriendo.
+            HelpWords.Reply.UNCLEAR -> { say(ctx, "¿Llamo a ${p.label}? Decime sí o no."); true }
+            null -> false
         }
     }
 
@@ -129,6 +132,13 @@ object CallHelper {
     fun place(ctx: Context, p: Pending, saying: String = "Llamando a ${p.label}.") {
         fakeCall?.let { it(p); say(ctx, saying); return }
         val uri = Uri.fromParts("tel", p.phone, null)
+        // Android no deja que una app llame sola a emergencias: abre el teléfono con el número puesto y hay que tocar «llamar».
+        if (p.phone == "911") {
+            dialNotice(ctx, p)
+            runCatching { ctx.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            say(ctx, "Te dejé el 911 listo en la pantalla. Tocá el botón de llamar.")
+            return
+        }
         val canCall = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         if (canCall && runCatching { ctx.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle()) }.isSuccess) {
             say(ctx, saying)

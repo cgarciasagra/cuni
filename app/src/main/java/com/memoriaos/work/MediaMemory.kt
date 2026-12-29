@@ -270,8 +270,9 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
         fakeStt?.let { return it(pcm)?.trim()?.takeIf { t -> t.isNotBlank() } }
         val g = ctx.graph
         if (now() < restUntil || g.settings.sttEngine != "CLOUD" || !SttFactory.online(ctx)) return null
-        // La tele sólo con Wi-Fi y dentro del cupo; lo tuyo, siempre.
-        if (k != Heard.SELF && (ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered || !MediaMemory.take(ctx, min))) return null
+        // La tele sólo con Wi-Fi y dentro del cupo; lo tuyo, siempre; una voz conocida o parecida a la tuya, también con datos.
+        val people = k == Heard.VOICES && (like.startsWith("OTHER|") || like == "parecida a la tuya")
+        if (k != Heard.SELF && ((!people && ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) || !MediaMemory.take(ctx, min))) return null
         return runCatching {
             runBlocking {
                 val token = g.settings.cloudflareAccountId.takeIf { it.isNotBlank() }?.let { g.secrets.get(SttFactory.TOKEN_KEY) }

@@ -1118,7 +1118,36 @@ class FullSystemTest {
         w = 0; while (C.pending != null && w < 40_000) { Thread.sleep(500); w += 500 }
         Thread.sleep(1_000)
         check("al_911_nunca_sin_un_si", calls.size == 2 && C.lastSaid.contains("911"), "$calls ${C.lastSaid}")
+        // "No puedo respirar" no es un no; cancelar y volver a pedir no adelanta la llamada.
+        g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
+        com.memoriaos.query.Assistant.answer(ctx, "me caí y no me puedo levantar")
+        C.onReply(ctx, "no puedo respirar")
+        check("no_puedo_respirar_llama", calls.size == 3 && calls.last() == "1155550000", "$calls ${C.lastSaid}")
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda"); C.onReply(ctx, "No, falsa alarma")
+        check("falsa_alarma_cancela", calls.size == 3 && C.pending == null, "$calls ${C.lastSaid}")
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda"); C.onReply(ctx, "no estoy bien")
+        check("si_no_se_entiende_pregunta_de_nuevo", C.pending != null && C.lastSaid.contains("sí o no"), C.lastSaid)
+        w = 0; while (calls.size < 4 && w < 40_000) { Thread.sleep(500); w += 500 }
+        Thread.sleep(5_000)
+        check("llama_una_sola_vez", calls.size == 4 && C.pending == null, "$calls")
+        g.settings.trustedName = ""; g.settings.trustedPhone = ""
         C.fakeCall = null; C.autoCallMs = 12_000
+
+        // La revisión en el teléfono: nunca se cuelga, detecta lo que falta y la alarma de prueba queda puesta.
+        val items = java.util.Collections.synchronizedList(mutableListOf<com.memoriaos.work.Checkup.Item>())
+        val t1 = System.currentTimeMillis()
+        com.memoriaos.work.Checkup.run(ctx) { items += it }
+        items.forEach { qa("INFO chequeo ${it.level} ${it.title}: ${it.detail}") }
+        fun level(t: String) = items.firstOrNull { it.title == t }?.level?.name
+        check("chequeo_termina", items.size >= 12 && System.currentTimeMillis() - t1 < 60_000, "${items.size} en ${System.currentTimeMillis() - t1} ms")
+        check("chequeo_detecta_lo_que_falta", level("Ayuda") == "BAD" && level("Alarmas puntuales") == "OK" && level("Órdenes con «Cuni»") == "BAD", items.map { "${it.title}=${it.level}" })
+        val probe = com.memoriaos.work.Checkup.tryAlarm(ctx)
+        w = 0; while (g.db.actionItems().forEpisode(probe).none { it.dueAt != null } && w < 60_000) { Thread.sleep(1_000); w += 1_000 }
+        val tried = g.db.actionItems().forEpisode(probe).firstOrNull()
+        w = 0; while (tried != null && com.memoriaos.work.AlarmRingService.ringingItem != tried.id && w < 160_000) { Thread.sleep(500); w += 500 }
+        check("alarma_de_prueba_suena", tried != null && com.memoriaos.work.AlarmRingService.ringingItem == tried.id, "$tried a los $w ms")
+        com.memoriaos.work.AlarmActionReceiver.act(ctx, tried!!.id, snooze = false)
+        com.memoriaos.work.AlarmRingService.silence(ctx)
     }
 
     // ───────── 21i. «¿Quién era?»: aprende cada voz con una corrección y la próxima ya sabe dónde va ─────────
