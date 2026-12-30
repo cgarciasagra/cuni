@@ -381,7 +381,7 @@ class LogicTest {
         val H = com.memoriaos.work.HelpWords
         for ((q, n) in listOf("llamá a una ambulancia" to "107", "necesito una ambulancia ya" to "107", "llamá al 107" to "107", "llamá al SAME" to "107", "ambulancia" to "107",
             "llamá a los bomberos" to "100", "bomberos" to "100", "llamá al 911" to "911", "llamá a la policía" to "911", "llamá a emergencias" to "911")) {
-            assertEquals(q, H.Need.SERVICES, H.need(q)); assertEquals(q, n, H.which(q))
+            assertEquals(q, com.memoriaos.work.HelpWords.Need.SERVICES, H.need(q)); assertEquals(q, n, H.which(q))
         }
         for (q in listOf("quién inventó la ambulancia", "pasó una ambulancia por la puerta", "recordame llamar a la ambulancia mañana")) assertEquals(q, null, H.need(q))
         assertEquals("107", H.instead("mejor una ambulancia")); assertEquals("911", H.instead("no, al 911")); assertEquals(null, H.instead("sí, dale")); assertEquals(null, H.instead("no necesito ambulancia"))

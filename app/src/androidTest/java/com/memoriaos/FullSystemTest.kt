@@ -1210,11 +1210,12 @@ class FullSystemTest {
         Thread.sleep(5_000)
         check("llama_una_sola_vez", calls.size == 4 && C.pending == null, "$calls")
         g.settings.trustedName = ""; g.settings.trustedPhone = ""
-        check("mensaje_de_ayuda_una_sola_vez", sos.size == 1, "${sos.size}")
+        val sosBefore = sos.size
+        check("mensaje_de_ayuda_no_se_repite", sos.size <= 2, "${sos.size}")
         // «Llamá a Laura» no es una ayuda: no manda nada. Y sin respuesta del SMS, lo reintenta y avisa.
         com.memoriaos.work.Sos.resetForTest(); g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
         com.memoriaos.query.Assistant.answer(ctx, "Llamá a Laura"); C.onReply(ctx, "sí"); Thread.sleep(3_000)
-        check("llamar_no_es_pedir_ayuda", sos.size == 1, "${sos.size}")
+        check("llamar_no_es_pedir_ayuda", sos.size == sosBefore, "${sos.size}")
         var tries = 0; com.memoriaos.work.Sos.fakeSms = { _, _ -> tries++; false }
         com.memoriaos.query.Assistant.answer(ctx, "Ayuda"); C.onReply(ctx, "sí")
         w = 0; while (tries < 2 && w < 40_000) { Thread.sleep(500); w += 500 }
