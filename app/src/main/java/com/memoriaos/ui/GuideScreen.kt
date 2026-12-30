@@ -61,8 +61,9 @@ private class Feature(
 )
 
 private val features = listOf(
-    Feature("Recuerda lo que escucha",
-        "Cuni escucha en segundo plano y guarda todas tus charlas, también las cortas, cuando hablás solo y lo que hablás con ella. De la tele, los videos y las charlas de otros guarda una parte, sólo en texto y separada de lo tuyo. Siempre vas a ver una notificación mientras escucha.",
+    Feature("Siempre atenta, graba cuando se lo pedís",
+        "Cuni está siempre atenta a su nombre, pero no guarda lo que se habla alrededor. Para guardar una charla, una clase o una consulta médica decí «Cuni, grabá esta charla» (o tocá Grabar) y para terminar «Cuni, listo». Si te olvidás, se corta sola tras 10 minutos sin voces. Lo que hablás con ella, tus recordatorios y tus notas quedan siempre. Si preferís que guarde todo sola: Ajustes › Privacidad.",
+        listOf("Cuni, grabá esta charla", "Cuni, listo"),
         res = R.drawable.ic_wave),
     Feature("“Recordame…” con tu voz",
         "Decilo en voz alta y listo: Cuni reconoce tu voz y lo anota en el momento. A la hora SUENA COMO UNA ALARMA (aunque el teléfono esté en silencio), enciende la pantalla con el motivo y te lo dice en voz alta. Tocás «Listo» o «Posponer 10 min». Si preferís sólo una notificación, se cambia en Ajustes.",
@@ -99,7 +100,7 @@ private val features = listOf(
         "Tocá el botón grande «Hablar con Cuni» en Inicio, el de los ajustes rápidos (bajá la barra de arriba y agregá «Hablar con Cuni») o mantené apretado el ícono de la app. Hablás y te entiende el reconocedor de Google del teléfono. Es la forma más segura: funciona aunque no te haya escuchado decir «Cuni».",
         listOf("¿Tomé la pastilla?", "Recordame mañana a las 9 llamar a Laura", "¿Qué hora es?"), res = R.drawable.ic_mic),
     Feature("Cuidado: ayuda, llamadas y avisos",
-        "Con una persona de confianza cargada (Ajustes › Cuidado): «Cuni, ayuda» o «Cuni, llamá a mi hija» la llama después de preguntarte. Si lo activás, Cuni te lee los mensajes que llegan y, si no confirmás una pastilla o no te escucha en todo el día, primero te pregunta si estás bien y, si no contestás en 15 minutos, le manda un SMS a esa persona. Con «Cuni, estoy bien» no avisa.",
+        "Con una persona de confianza cargada (Ajustes › Cuidado): «Cuni, ayuda» o «Cuni, llamá a mi hija» la llama después de preguntarte. En una ayuda, además le manda un SMS con la dirección, el mapa y los datos que cargues: le llega aunque no pueda atender. Si lo activás, Cuni te lee los mensajes que llegan y, si no confirmás una pastilla o no te escucha en todo el día, primero te pregunta si estás bien y, si no contestás en 15 minutos, le manda un SMS a esa persona. Con «Cuni, estoy bien» no avisa.",
         listOf("Cuni, ayuda", "Cuni, llamá a Laura", "Cuni, estoy bien"), res = R.drawable.ic_shield,
         actionLabel = "Configurar", action = { showGuide.value = false; tab.value = "ajustes" }),
     Feature("“Cuni, charlemos”: compañía",

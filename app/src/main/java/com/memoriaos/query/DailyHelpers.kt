@@ -122,6 +122,21 @@ object Locator {
         return last
     }
 
+    /** La última que el teléfono conoce, aunque sea vieja. */
+    @Suppress("MissingPermission")
+    fun last(ctx: Context): Location? {
+        testOverride?.let { return it }
+        if (!allowed(ctx)) return null
+        val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
+        return lm.allProviders.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
+    }
+    /** "Av. Corrientes 1234, Almagro". */
+    fun addressOf(ctx: Context, lat: Double, lon: Double): String? = runCatching {
+        @Suppress("DEPRECATION")
+        android.location.Geocoder(ctx, AR).getFromLocation(lat, lon, 1)?.firstOrNull()?.let { a ->
+            a.getAddressLine(0)?.takeIf { it.isNotBlank() } ?: listOfNotNull(listOfNotNull(a.thoroughfare, a.subThoroughfare).joinToString(" ").ifBlank { null }, a.locality).joinToString(", ").ifBlank { null } }
+    }.getOrNull()
+
     fun cityOf(ctx: Context, lat: Double, lon: Double): String? = runCatching {
         @Suppress("DEPRECATION")
         android.location.Geocoder(ctx, AR).getFromLocation(lat, lon, 1)?.firstOrNull()?.let { it.locality ?: it.subAdminArea ?: it.adminArea }

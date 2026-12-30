@@ -81,6 +81,8 @@ class MemoryForegroundService : LifecycleService() {
         fun pauseForListening() { listenPauseUntil = System.currentTimeMillis() + 60_000; instance?.get()?.applyPause() }
         /** Cambió tu huella de voz («Soy yo»): se usa enseguida, sin reiniciar la escucha. */
         fun reloadOwnerVoice(anchor: OwnerVoiceAnchor) { instance?.get()?.pipeline?.anchor = anchor }
+        /** Cambió un ajuste de la escucha: se aplica ya. */
+        fun refresh() { instance?.get()?.let { s -> s.lifecycleScope.launch { s.reevaluate() } } }
         fun resumeAfterListening() { listenPauseUntil = 0L; instance?.get()?.applyPause() }
 
         private const val TAG = "MemoryFGS"
@@ -192,7 +194,11 @@ class MemoryForegroundService : LifecycleService() {
     private fun goForeground(): Boolean = try {
         // El tipo "microphone" existe desde Android 11; en Android 10 se arranca sin tipo (no lo necesita).
         val fgsType = if (android.os.Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(machine.state), fgsType)
+        // Con el tipo "location" también se puede saber dónde estás con la pantalla bloqueada (para «Cuni, ayuda»). Si Android no lo
+        // permite en este momento, lo importante es el micrófono.
+        val withPlace = android.os.Build.VERSION.SDK_INT >= 30 && com.memoriaos.query.Locator.allowed(this) &&
+            runCatching { ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(machine.state), fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) }.isSuccess
+        if (!withPlace) ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(machine.state), fgsType)
         _ui.value = _ui.value.copy(running = true, error = null)
         graph.settings.captureWanted = true
         runCatching { com.memoriaos.work.KeepAliveWorker.schedule(this) }
@@ -217,7 +223,7 @@ class MemoryForegroundService : LifecycleService() {
         lastHome = home
         if (st.micOn && captureJob == null) startCapture()
         if (!st.micOn && captureJob != null) stopCapture()
-        pipeline?.config = PipelineConfig.forState(st, graph.settings.consentMode == ConsentMode.OWNER_ONLY, graph.settings.ownerWindowMin)
+        pipeline?.config = PipelineConfig.forState(st, graph.settings.consentMode == ConsentMode.OWNER_ONLY, graph.settings.ownerWindowMin, graph.settings.autoRecord)
         if (st != prev) {
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(st))
         }
@@ -318,7 +324,8 @@ class MemoryForegroundService : LifecycleService() {
         }.getOrDefault(emptyList())
         val audioManager = getSystemService(android.media.AudioManager::class.java)
         var playTick = 0
-        p.config = PipelineConfig.forState(machine.state, g.settings.consentMode == ConsentMode.OWNER_ONLY, g.settings.ownerWindowMin)
+        p.config = PipelineConfig.forState(machine.state, g.settings.consentMode == ConsentMode.OWNER_ONLY, g.settings.ownerWindowMin, g.settings.autoRecord)
+        p.onForcedIdle = { lifecycleScope.launch { setForced(0L); if (g.settings.activeCapture() != null) com.memoriaos.work.PersonCapture.stop(this@MemoryForegroundService, null, false, announce = false) } }
         p.forcedUntilWallMs = forcedUntil
         pipeline = p
         acquireWakeLock()
@@ -376,7 +383,8 @@ class MemoryForegroundService : LifecycleService() {
             runCatching {
                 when (cmd) {
                     is com.memoriaos.nlp.VoiceCommands.Command.StartPerson -> com.memoriaos.work.PersonCapture.start(this@MemoryForegroundService, cmd.name)
-                    is com.memoriaos.nlp.VoiceCommands.Command.StopPerson -> com.memoriaos.work.PersonCapture.stop(this@MemoryForegroundService, cmd.name, cmd.forget)
+                    is com.memoriaos.nlp.VoiceCommands.Command.StopPerson -> com.memoriaos.work.TalkRecorder.stop(this@MemoryForegroundService, cmd.name, cmd.forget)
+                    com.memoriaos.nlp.VoiceCommands.Command.Record -> graph.tts.speak(com.memoriaos.work.TalkRecorder.start(this@MemoryForegroundService))
                     is com.memoriaos.nlp.VoiceCommands.Command.Message -> com.memoriaos.work.MessageComposer.offer(this@MemoryForegroundService, cmd)
                     is com.memoriaos.nlp.VoiceCommands.Command.Reminder -> onVoiceCommand(cmd.text)
                     is com.memoriaos.nlp.VoiceCommands.Command.Ask -> com.memoriaos.query.VoiceAssistant.ask(this@MemoryForegroundService, cmd.question)
@@ -387,14 +395,14 @@ class MemoryForegroundService : LifecycleService() {
                         com.memoriaos.work.Notifier.post(this@MemoryForegroundService, com.memoriaos.work.Notifier.CH_BRIEF, 4_302, "Auto", msg)
                     }
                 }
-                if (cmd !is com.memoriaos.nlp.VoiceCommands.Command.Ask) com.memoriaos.query.VoiceAssistant.markAnswered()   // también después de una orden se puede seguir hablando
+                if (cmd !is com.memoriaos.nlp.VoiceCommands.Command.Ask && cmd != com.memoriaos.nlp.VoiceCommands.Command.Record) com.memoriaos.query.VoiceAssistant.markAnswered()   // también después de una orden se puede seguir hablando
             }.onFailure { android.util.Log.e("Memorian", "Orden por voz falló", it) }
         }
     }
 
     private fun maybeAnnounce() {
         val s = graph.settings
-        if (s.consentMode != ConsentMode.ANNOUNCE_ON_CONVERSATION) return
+        if (s.consentMode != ConsentMode.ANNOUNCE_ON_CONVERSATION || !s.autoRecord) return   // si se lo pediste, ya lo dijo en voz alta
         val now = System.currentTimeMillis()
         if (now - s.lastAnnounceAt < 30 * 60_000L) return
         s.lastAnnounceAt = now

@@ -203,12 +203,12 @@ class Understanding(private val ctx: Context) : AutoCloseable {
             return out
         }
 
-        /** Sube el volumen de una frase dicha bajo o lejos (pico a ~0,9; como mucho ×10, para no inflar el ruido). */
+        /** Sube el volumen de una frase dicha bajo o lejos (pico a ~0,9; como mucho ×20, para no inflar el ruido). */
         fun normalizeGain(x: FloatArray): FloatArray {
             var peak = 0f
             for (v in x) { val a = kotlin.math.abs(v); if (a > peak) peak = a }
             if (peak <= 0f || peak >= 0.5f) return x
-            val k = (0.9f / peak).coerceAtMost(10f)
+            val k = (0.9f / peak).coerceAtMost(20f)
             return FloatArray(x.size) { x[it] * k }
         }
     }

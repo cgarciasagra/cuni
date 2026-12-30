@@ -37,7 +37,7 @@ private fun nameOf(ctx: Context) = ctx.graph.settings.ownerName.takeIf { it.isNo
 // ═════════════════════════ "Cuni, ayuda" / "Cuni, llamá a Laura" ═════════════════════════
 object CallHelper {
     data class Target(val name: String?, val emergency: Boolean, val services: Boolean = false)
-    data class Pending(val label: String, val phone: String, val until: Long, val emergency: Boolean = false, val id: Long = ids.incrementAndGet())
+    data class Pending(val label: String, val phone: String, val until: Long, val emergency: Boolean = false, val services: Boolean = false, val id: Long = ids.incrementAndGet())
     private val ids = java.util.concurrent.atomic.AtomicLong()
 
     @Volatile var pending: Pending? = null
@@ -71,7 +71,7 @@ object CallHelper {
             if (still.phone == "911") {
                 dialNotice(app, still)
                 // Pediste el 911 y no contestaste: a tu persona de confianza sí se la puede llamar.
-                if (s.trustedPhone.isNotBlank()) s.trustedName.ifBlank { "tu persona de confianza" }.let { who -> place(app, Pending(who, s.trustedPhone, 0L), "No te escuché. Llamo a $who.") }
+                if (s.trustedPhone.isNotBlank()) s.trustedName.ifBlank { "tu persona de confianza" }.let { who -> place(app, Pending(who, s.trustedPhone, 0L, emergency = true, services = still.services), "No te escuché. Llamo a $who.") }
                 else say(app, "No te escuché. Tocá la pantalla para llamar al 911, o decime de nuevo: Cuni, ayuda.")
             }
             else place(app, still, "No te escuché. Llamo a ${still.label}.")
@@ -102,7 +102,7 @@ object CallHelper {
             return if (t.emergency) "${nameOf(ctx)?.let { "$it, " } ?: ""}¿llamo a $label ahora?" else "¿Llamo a $label?"
         }
         if (t.emergency) {
-            pending = Pending("emergencias", "911", until, true)
+            pending = Pending("emergencias", "911", until, true, t.services)
             callIfNoAnswer(ctx, pending!!)
             return if (t.services) "¿Llamo al 911?" else "No tengo una persona de confianza cargada. ¿Llamo al 911?"
         }
@@ -130,22 +130,25 @@ object CallHelper {
     @Volatile var fakeCall: ((Pending) -> Unit)? = null
 
     fun place(ctx: Context, p: Pending, saying: String = "Llamando a ${p.label}.") {
-        fakeCall?.let { it(p); say(ctx, saying); return }
+        // En una ayuda, además de llamar, le llega por SMS dónde estás: sirve aunque no pueda atender.
+        val told = p.emergency && Sos.send(ctx, p.services)
+        val also = if (told) " También le mando dónde estás${if (p.phone == "911") " a ${ctx.graph.settings.trustedName.ifBlank { "tu persona de confianza" }}" else ""}." else ""
+        fakeCall?.let { it(p); say(ctx, saying + also); return }
         val uri = Uri.fromParts("tel", p.phone, null)
         // Android no deja que una app llame sola a emergencias: abre el teléfono con el número puesto y hay que tocar «llamar».
         if (p.phone == "911") {
             dialNotice(ctx, p)
             runCatching { ctx.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            say(ctx, "Te dejé el 911 listo en la pantalla. Tocá el botón de llamar.")
+            say(ctx, "Te dejé el 911 listo en la pantalla. Tocá el botón de llamar.$also")
             return
         }
         val canCall = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         if (canCall && runCatching { ctx.getSystemService(TelecomManager::class.java).placeCall(uri, Bundle()) }.isSuccess) {
-            say(ctx, saying)
+            say(ctx, saying + also)
             return
         }
         dialNotice(ctx, p)
-        say(ctx, "No tengo permiso para llamar sola. Tocá la notificación para llamar a ${p.label}.")
+        say(ctx, "No tengo permiso para llamar sola. Tocá la notificación para llamar a ${p.label}.$also")
     }
 
     /** Una notificación (y la pantalla, si el teléfono lo permite) con el número listo para llamar. */
@@ -159,7 +162,7 @@ object CallHelper {
 
 // ═════════════════════════ Aviso a un familiar ═════════════════════════
 /**
- * Lo activa la persona en Ajustes › Cuidado, eligiendo a quién avisar. Es lo ÚNICO que Cuni manda por su cuenta:
+ * Lo activa la persona en Ajustes › Cuidado, eligiendo a quién avisar. Con el mensaje de ayuda ([Sos]), es lo ÚNICO que Cuni manda por su cuenta:
  * un SMS a esa persona si (a) no confirmaste una pastilla/rutina una hora después de la alarma, o (b) Cuni no te escuchó
  * en todo el día hasta la hora elegida. Antes de mandar, te avisa en voz alta y espera 15 minutos: con "Cuni, estoy bien"
  * (o confirmando la pastilla) se cancela.

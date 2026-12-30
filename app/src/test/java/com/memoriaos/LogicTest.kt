@@ -216,9 +216,9 @@ class LogicTest {
     @Test fun commandAudioAndWakeLikeness() {
         val V = com.memoriaos.nlp.VoiceCommands
         assertTrue(V.maybeWake("Memoria, ¿qué hora es?")); assertTrue(V.maybeWake("Mi moriax decime la hora")); assertFalse(V.maybeWake("Tengo memoria de elefante"))
-        val quiet = FloatArray(1600) { if (it % 2 == 0) 0.05f else -0.05f }
+        val quiet = FloatArray(1600) { if (it % 2 == 0) 0.02f else -0.02f }
         val n = com.memoriaos.stt.Understanding.normalizeGain(quiet)
-        assertEquals(0.5f, n[0], 0.01f)   // ×10 como máximo
+        assertEquals(0.4f, n[0], 0.01f)   // ×20 como máximo
         val loud = FloatArray(10) { 0.7f }
         assertTrue(com.memoriaos.stt.Understanding.normalizeGain(loud) === loud)
     }
@@ -365,5 +365,15 @@ class LogicTest {
         val A = com.memoriaos.query.AboutMe
         for (t in listOf("¿Guardás todas las conversaciones?", "vos guardás todo lo que hablo", "¿Me escuchás todo el tiempo?", "¿Grabás las charlas?", "qué guardás", "¿Estás guardando todas las charlas?")) assertTrue(t, A.isAbout(t))
         for (t in listOf("¿Me escuchás?", "guardá esto", "¿Qué dijo Juan de las charlas?", "¿Escuchás a mamá?", "guardaste el teléfono de Ana")) assertFalse(t, A.isAbout(t))
+    }
+
+    @Test fun grabarSoloCuandoSeLoPiden() {
+        val V = com.memoriaos.nlp.VoiceCommands; val C = com.memoriaos.nlp.VoiceCommands.Command.Record
+        for (t in listOf("Cuni, grabá esta charla", "Cuni, grabá la conversación", "Cuni, empezá a grabar", "Cuni, tomá notas", "Cuni, guardá esta conversación",
+            "Cuni, podés grabar lo que hablamos", "Cuni, grabame esta reunión", "Cuni, quiero que grabes esta consulta", "cuni graba", "Cuni, escuchá esta charla")) assertEquals(t, C, V.parse(t, true))
+        for (t in listOf("grabá esta charla", "Cuni, grabá a mamá", "Cuni, guardá que el auto está en el taller", "Cuni, ¿qué grabaste ayer?", "Cuni, anotá comprar pan", "Cuni, ¿de qué hablé en la charla con Juan?"))
+            assertTrue(t, V.parse(t, true) != C)
+        for (t in listOf("Cuni, listo", "Cuni, dejá de grabar", "Cuni, terminá la grabación", "Cuni, dejá de tomar notas", "Cuni, pará de grabar", "Cuni, terminó la reunión"))
+            assertTrue(t, V.parse(t, true) is com.memoriaos.nlp.VoiceCommands.Command.StopPerson)
     }
 }

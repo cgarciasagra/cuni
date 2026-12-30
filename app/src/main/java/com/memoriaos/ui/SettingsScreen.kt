@@ -354,10 +354,17 @@ internal fun MainActivity.SettingsScreen() {
         item {
             SectionLabel("Privacidad")
             var bg by remember { mutableStateOf(s.rememberBackground) }
+            var auto by remember { mutableStateOf(s.autoRecord) }
             SettingGroup {
+                SettingRow("Grabar todas las charlas sola", if (auto) "Prendido: guarda sola todas tus charlas. Gasta más batería y puede guardar cosas de más."
+                    else "Apagado: siempre atenta a «Cuni», pero graba sólo si se lo pedís: «Cuni, grabá esta charla».",
+                    res = R.drawable.ic_forum, trailing = { Switch(auto, { auto = it; s.autoRecord = it; com.memoriaos.service.MemoryForegroundService.refresh() }) })
+                Divider()
+                if (auto) {
                 SettingRow("Recordar tele, videos y música", "Queda sólo el texto, aparte de tus charlas. Usa Wi-Fi y hasta ${com.memoriaos.work.MediaMemory.DAY_MIN} min por día, para no gastar el cupo de tus charlas",
                     res = R.drawable.ic_wave, trailing = { Switch(bg, { bg = it; s.rememberBackground = it }) })
                 Divider()
+                }
                 SettingRow("Conservar el audio", retentionLabels.first { it.first == retention }.second, vector = Icons.Outlined.Lock, onClick = { dialog = "retention" })
                 Divider()
                 SettingRow("Preguntarme por cada charla", "«¿Conservás el audio de la charla con…?»", vector = Icons.Outlined.Notifications,
@@ -464,6 +471,40 @@ internal fun MainActivity.SettingsScreen() {
                     }) { Text("Buscar en contactos") }
                     TextButton(onClick = { ask(android.Manifest.permission.CALL_PHONE) }) { Text("Permitir llamar") }
                 }
+            }
+            Spacer(Modifier.height(8.dp))
+            var sos by remember { mutableStateOf(s.sosMessage) }
+            var info by remember { mutableStateOf(s.sosInfo) }
+            var preview by remember { mutableStateOf<String?>(null) }
+            var sending by remember { mutableStateOf(false) }
+            val sosScope = rememberCoroutineScope()
+            MCard(padding = 0.dp) {
+                SettingRow("En una ayuda, mandarle dónde estoy", "Además de llamarla, le manda un SMS con tu nombre, la hora, la dirección, el mapa y los datos de abajo. Le llega aunque no pueda atender, y no necesita internet.",
+                    res = R.drawable.ic_shield, trailing = { Switch(sos, { sos = it; s.sosMessage = it }) })
+                if (sos) Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+                    OutlinedTextField(info, { info = it.take(300); s.sosInfo = info }, Modifier.fillMaxWidth(), minLines = 2, label = { Text("Datos para quien te ayude") },
+                        placeholder = { Text("Domicilio, obra social, alergias, otro contacto…") })
+                    val smsOk = androidx.core.content.ContextCompat.checkSelfPermission(this@SettingsScreen, android.Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val placeOk = androidx.core.content.ContextCompat.checkSelfPermission(this@SettingsScreen, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    Button(onClick = {
+                        ask(android.Manifest.permission.SEND_SMS, android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(if (smsOk && placeOk) "Permisos listos" else "Permitir SMS y ubicación") }
+                    androidx.compose.material3.OutlinedButton(enabled = !sending, onClick = {
+                        sending = true
+                        // Con el permiso recién dado, la escucha pasa a poder ubicarte con la pantalla bloqueada.
+                        if (com.memoriaos.service.MemoryForegroundService.ui.value.running) com.memoriaos.service.MemoryForegroundService.start(this@SettingsScreen)
+                        sosScope.launch { preview = com.memoriaos.work.Sos.preview(this@SettingsScreen, false); sending = false }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (sending) "Buscando dónde estás…" else "Ver el mensaje") }
+                }
+            }
+            preview?.let { text ->
+                androidx.compose.material3.AlertDialog(onDismissRequest = { preview = null }, title = { Text("Así le llegaría") }, text = { Text(text) },
+                    confirmButton = { TextButton(onClick = {
+                        preview = null
+                        if (tPhone.isBlank()) toast("Primero cargá el teléfono de tu persona de confianza.")
+                        else sosScope.launch { toast(if (com.memoriaos.work.Sos.sendTest(this@SettingsScreen)) "Le mandé una prueba a ${s.trustedName}." else "No salió. Revisá el permiso de SMS, la señal y el crédito.") }
+                    }) { Text("Mandarle una prueba") } },
+                    dismissButton = { TextButton(onClick = { preview = null }) { Text("Cerrar") } })
             }
             Spacer(Modifier.height(8.dp))
             MCard(padding = 0.dp) {

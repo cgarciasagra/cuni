@@ -1047,6 +1047,11 @@ class FullSystemTest {
         // Otra voz sin «Cuni»: ni responde ni guarda lo que dijo.
         quiet(1_500); clear(); google = { "mirá lo que pasó ayer en la cancha" }; voice(2_500, 0.10f); quiet(1_500)
         check("otra_voz_sin_cuni_nada", acts.isEmpty() && said.isEmpty() && cloudCalls == 0 && log.entries.value.none { it.text.contains("cancha") }, "$acts $said nube=$cloudCalls")
+        // Mientras se graba una charla, tu voz sigue valiendo igual: si Google no la entiende, entra la nube.
+        quiet(1_500); clear(); d.amongPeople = { true }; google = { null }; cloud = "Cuni, ¿qué día es hoy?"; voice(1_800, 0.45f, mine = true); quiet(2_500)
+        check("atiende_mientras_graba", ask() == listOf("Qué día es hoy"), "$acts ${last()}")
+        clear(); google = { "cuni listo" }; voice(900, 0.45f, mine = true); quiet(1_500)
+        check("cuni_listo_termina", acts.singleOrNull() is com.memoriaos.nlp.VoiceCommands.Command.StopPerson, "$acts"); d.amongPeople = { false }
         d.close(); log.clear()
 
         // La cascada real con una huella que NO reconoce la voz: diez preguntas seguidas tienen que llegar todas
@@ -1108,8 +1113,13 @@ class FullSystemTest {
         check("sin_internet_espera_y_no_se_pierde", heldBack == 1 && offlineBg.waitingCount() == 0 && g.queryEngine.retrieve("¿cuándo viene el electricista?").any { it.text.contains("electricista") }, "$heldBack")
         offlineBg.close(); g.settings.rememberBackground = wasOn
         // Ella sabe qué guarda.
+        val autoWas = g.settings.autoRecord; g.settings.autoRecord = false
+        val onDemand = com.memoriaos.query.Assistant.answer(ctx, "¿Guardás todas las conversaciones?").spokenText
+        check("sabe_que_graba_si_se_lo_piden", onDemand.contains("sólo cuando me lo pedís"), onDemand)
+        g.settings.autoRecord = true
         val aboutHer = com.memoriaos.query.Assistant.answer(ctx, "¿Guardás todas las conversaciones?").spokenText
         check("sabe_que_guarda_todo", aboutHer.startsWith("Sí") && aboutHer.contains("charlas"), aboutHer)
+        g.settings.autoRecord = autoWas
         // Música, hablando solo y lo hablado con Cuni.
         val now = System.currentTimeMillis()
         val mus = M.heard(ctx, AudioFilterPipeline.Heard.MUSIC, now - 60_000, now - 30_000, null)
@@ -1144,12 +1154,21 @@ class FullSystemTest {
         val C = com.memoriaos.work.CallHelper
         val calls = java.util.Collections.synchronizedList(mutableListOf<String>())
         C.fakeCall = { calls += it.phone }; C.autoCallMs = 2_000
+        val sos = java.util.Collections.synchronizedList(mutableListOf<String>())
+        com.memoriaos.work.Sos.resetForTest(); com.memoriaos.work.Sos.fakeSms = { to, t -> sos += "$to|$t"; true }
+        val locWas = com.memoriaos.query.Locator.testOverride
+        com.memoriaos.query.Locator.testOverride = android.location.Location("prueba").apply { latitude = -34.60370; longitude = -58.38160; accuracy = 12f; time = System.currentTimeMillis() }
+        g.settings.sosMessage = true; g.settings.sosInfo = "Vivo en Rivadavia 1234 2 B. OSDE 210"; g.settings.ownerName = "Christian"
         g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
         com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
         check("ayuda_espera_cualquier_voz", com.memoriaos.query.VoiceAssistant.inTalk(ctx, System.currentTimeMillis()) && C.waiting)
         C.onReply(ctx, "en el partido de ayer no hubo ningún gol")
         w = 0; while (calls.isEmpty() && w < 40_000) { Thread.sleep(500); w += 500 }
         check("ayuda_sin_respuesta_llama_igual", calls.toList() == listOf("1155550000") && C.pending == null, "$calls a los $w ms")
+        w = 0; while (sos.isEmpty() && w < 40_000) { Thread.sleep(500); w += 500 }
+        val m = sos.firstOrNull().orEmpty()
+        check("ayuda_manda_donde_estoy", m.startsWith("1155550000|AYUDA: Christian") && m.contains("-34.60370,-58.38160") && m.contains("Rivadavia 1234") && m.contains("911"), m)
+        check("ayuda_lo_dice", C.lastSaid.contains("dónde estás"), C.lastSaid)
         com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
         val si = com.memoriaos.query.Assistant.answer(ctx, "Sí").spokenText
         check("ayuda_con_si_llama", calls.size == 2 && si.contains("Laura"), si)
@@ -1171,6 +1190,17 @@ class FullSystemTest {
         Thread.sleep(5_000)
         check("llama_una_sola_vez", calls.size == 4 && C.pending == null, "$calls")
         g.settings.trustedName = ""; g.settings.trustedPhone = ""
+        check("mensaje_de_ayuda_una_sola_vez", sos.size == 1, "${sos.size}")
+        // «Llamá a Laura» no es una ayuda: no manda nada. Y sin respuesta del SMS, lo reintenta y avisa.
+        com.memoriaos.work.Sos.resetForTest(); g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
+        com.memoriaos.query.Assistant.answer(ctx, "Llamá a Laura"); C.onReply(ctx, "sí"); Thread.sleep(3_000)
+        check("llamar_no_es_pedir_ayuda", sos.size == 1, "${sos.size}")
+        var tries = 0; com.memoriaos.work.Sos.fakeSms = { _, _ -> tries++; false }
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda"); C.onReply(ctx, "sí")
+        w = 0; while (tries < 2 && w < 40_000) { Thread.sleep(500); w += 500 }
+        check("si_el_mensaje_no_sale_reintenta", tries == 2, "$tries")
+        com.memoriaos.work.Sos.fakeSms = null; com.memoriaos.work.Sos.resetForTest(); com.memoriaos.query.Locator.testOverride = locWas
+        g.settings.trustedName = ""; g.settings.trustedPhone = ""; g.settings.sosInfo = ""; g.settings.ownerName = ""
         C.fakeCall = null; C.autoCallMs = 12_000
 
         // La revisión en el teléfono: nunca se cuelga, detecta lo que falta y la alarma de prueba queda puesta.

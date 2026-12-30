@@ -16,10 +16,50 @@ import com.memoriaos.graph
 import com.memoriaos.nlp.TextNorm
 import com.memoriaos.nlp.VoiceCommands
 import com.memoriaos.service.MemoryForegroundService
+import kotlinx.coroutines.launch
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.net.URLEncoder
+
+/** "Cuni, grabá esta charla" … "Cuni, listo": guarda la charla en curso, sólo cuando se lo pedís. */
+object TalkRecorder {
+    /** Se corta con "Cuni, listo", el botón, 10 min sin voces o, a lo sumo, 3 h. */
+    const val MAX_MS = 3 * 60 * 60_000L
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    val recording: Boolean get() = MemoryForegroundService.ui.value.forcedUntil > System.currentTimeMillis()
+    @Volatile private var askedAt = 0L
+    /** Se acaba de pedir: hay que dejarle el micrófono a la grabación. */
+    val starting: Boolean get() = System.currentTimeMillis() - askedAt < 15_000
+
+    /** Devuelve lo que hay que decir; empieza a grabar cuando Cuni termina de decirlo. */
+    fun start(ctx: Context): String {
+        if (!MemoryForegroundService.ui.value.running) return "Primero tocá «Empezar a escuchar» en Inicio, y después pedime que grabe."
+        if (recording) return "Ya la estoy grabando. Para terminar, decime: Cuni, listo."
+        val app = ctx.applicationContext
+        askedAt = System.currentTimeMillis()
+        scope.launch {
+            kotlinx.coroutines.delay(800)
+            val t0 = System.currentTimeMillis()
+            while (app.graph.tts.isSpeaking && System.currentTimeMillis() - t0 < 12_000) kotlinx.coroutines.delay(100)
+            com.memoriaos.query.VoiceAssistant.quiet()   // lo que se diga ahora es la charla, no una pregunta para Cuni
+            MemoryForegroundService.force(app, System.currentTimeMillis() + MAX_MS)
+        }
+        return "Listo, grabo la charla. Para terminar, decime: Cuni, listo."
+    }
+
+    /** "Cuni, listo": termina lo que se esté guardando (una persona o la charla). null = no había nada. */
+    suspend fun stop(ctx: Context, name: String?, forget: Boolean, announce: Boolean = true): String? {
+        val on = recording; val person = ctx.graph.settings.activeCapture() != null
+        val said = PersonCapture.stop(ctx, name, forget, announce)
+        if (!on || person) return said
+        MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_CUT)
+        MemoryForegroundService.send(ctx, MemoryForegroundService.ACTION_FORCE_OFF)
+        val phrase = "Listo, guardé la charla. En unos minutos me podés preguntar por ella."
+        if (announce) ctx.graph.tts.speak(phrase)
+        return phrase
+    }
+}
 
 /**
  * "Ahora vas a escuchar a mamá" → todo lo que se grabe desde ese momento es de Mamá:

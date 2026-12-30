@@ -78,6 +78,16 @@ object Checkup {
         onItem(if (s.trustedPhone.isBlank()) Item("Ayuda", Level.BAD, "Falta la persona de confianza: cargala en Ajustes, «Cuidado». Sin ella, «Cuni, ayuda» sólo puede dejarte el 911 listo en la pantalla.")
             else if (!has(ctx, Manifest.permission.CALL_PHONE)) Item("Ayuda", Level.BAD, "Cuni no tiene permiso para llamar a ${s.trustedName.ifBlank { "tu persona de confianza" }}.", permission = Manifest.permission.CALL_PHONE)
             else Item("Ayuda", Level.OK, "«Cuni, ayuda» llama a ${s.trustedName.ifBlank { "tu persona de confianza" }}."))
+        if (s.trustedPhone.isNotBlank() && s.sosMessage) {
+            val who = s.trustedName.ifBlank { "tu persona de confianza" }
+            onItem(if (!has(ctx, Manifest.permission.SEND_SMS)) Item("Mensaje de ayuda", Level.BAD, "Cuni no tiene permiso para mandarle un SMS a $who.", permission = Manifest.permission.SEND_SMS)
+                else Item("Mensaje de ayuda", Level.OK, "Al pedir ayuda, le mando a $who un SMS con tus datos." + if (s.sosInfo.isBlank()) " Podés agregar tu domicilio u obra social en Ajustes, «Cuidado»." else ""))
+            val gps = ctx.getSystemService(android.location.LocationManager::class.java)?.let { it.isLocationEnabled } == true
+            onItem(if (!has(ctx, Manifest.permission.ACCESS_FINE_LOCATION)) Item("Ubicación para la ayuda", Level.BAD, "Falta el permiso de ubicación exacta: el mensaje saldría sin decir dónde estás.", permission = Manifest.permission.ACCESS_FINE_LOCATION)
+                else if (!gps) Item("Ubicación para la ayuda", Level.BAD, "La ubicación del teléfono está apagada.", open = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                else com.memoriaos.query.Locator.current(ctx, precise = true, timeoutMs = 8_000).let { l -> if (l != null) Item("Ubicación para la ayuda", Level.OK, "Sé dónde estás, con un margen de ${l.accuracy.toInt()} m.")
+                    else Item("Ubicación para la ayuda", Level.WARN, "Ahora no pude saber dónde estás. Probá cerca de una ventana.") })
+        }
         onItem(if (g.tts.isReady) Item("Voz de Cuni", Level.OK, "Puede hablarte.")
             else Item("Voz de Cuni", Level.BAD, "Falta la voz en castellano del teléfono.", open = Intent("com.android.settings.TTS_SETTINGS")))
 

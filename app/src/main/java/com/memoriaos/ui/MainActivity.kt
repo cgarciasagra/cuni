@@ -267,12 +267,13 @@ class MainActivity : ComponentActivity() {
         when (val cmd = com.memoriaos.nlp.VoiceCommands.parse(q)) {
             is com.memoriaos.nlp.VoiceCommands.Command.Message -> { askContactsThen { sendMessage(cmd) }; queryAnswer.value = "Abro ${if (cmd.channel == com.memoriaos.nlp.VoiceCommands.Channel.EMAIL) "el correo" else "WhatsApp"} con el mensaje para ${cmd.name}: «${cmd.body}»"; return }
             is com.memoriaos.nlp.VoiceCommands.Command.StartPerson -> { lifecycleScope.launch { com.memoriaos.work.PersonCapture.start(this@MainActivity, cmd.name, announce = speak) }; queryAnswer.value = "Listo: guardo todo lo de ${cmd.name} desde ahora. Cuando terminen, tocá Terminar o decí «Listo, Cuni»."; return }
-            is com.memoriaos.nlp.VoiceCommands.Command.StopPerson -> { lifecycleScope.launch { queryAnswer.value = com.memoriaos.work.PersonCapture.stop(this@MainActivity, cmd.name, cmd.forget, announce = speak) ?: "No estaba guardando a nadie." }; return }
+            is com.memoriaos.nlp.VoiceCommands.Command.StopPerson -> { lifecycleScope.launch { queryAnswer.value = com.memoriaos.work.TalkRecorder.stop(this@MainActivity, cmd.name, cmd.forget, announce = speak) ?: "No estaba grabando nada." }; return }
             is com.memoriaos.nlp.VoiceCommands.Command.Ask -> { ask(cmd.question, speak); return }
             is com.memoriaos.nlp.VoiceCommands.Command.Note -> {
                 lifecycleScope.launch { val id = graph.episodes.createQuickNote(cmd.text); ProcessEpisodeWorker.enqueueNow(this@MainActivity, id) }
                 queryAnswer.value = "Anotado: ${cmd.text}"; return
             }
+            com.memoriaos.nlp.VoiceCommands.Command.Record -> { queryAnswer.value = com.memoriaos.work.TalkRecorder.start(this).also { if (speak) graph.tts.speak(it) }; return }
             com.memoriaos.nlp.VoiceCommands.Command.Parked -> {
                 lifecycleScope.launch { queryAnswer.value = com.memoriaos.query.Parking.park(this@MainActivity); if (speak) graph.tts.speak(queryAnswer.value.orEmpty()) }; return
             }
@@ -720,14 +721,15 @@ class MainActivity : ComponentActivity() {
         val forcedOn = running && state.micOn && forcedUntil > System.currentTimeMillis()
         val capture = remember(forcedUntil, running) { graph.settings.activeCapture() }
         val until = remember(forcedUntil) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(forcedUntil)) }
+        val idle = if (graph.settings.autoRecord) "También guarda sola tus charlas." else "Para guardar una charla decí «Cuni, grabá esta charla» o tocá Grabar."
         val (color, title, body) = when {
             error != null -> Triple(Brand.Warning, "Necesita tu atención", error)
             forcedOn && capture != null -> Triple(Brand.Recording, "Guardando a ${capture.name}", "Grabo todo y lo llevo a la Bóveda. Decí «Listo, Cuni» o tocá Terminar.")
-            forcedOn -> Triple(Brand.Recording, "Grabando esta charla", "Guardo todo lo que se dice, aunque no hables. Hasta las $until.")
-            !running -> Triple(Brand.Paused, "En pausa", "Tocá Empezar para que Cuni escuche y tome notas por vos.")
+            forcedOn -> Triple(Brand.Recording, "Grabando esta charla", "Guardo todo lo que se dice. Para terminar decí «Cuni, listo» o tocá Terminar.")
+            !running -> Triple(Brand.Paused, "En pausa", "Tocá Empezar para que Cuni te escuche.")
             state == CaptureState.CONVERSATION_ACTIVE -> Triple(Brand.Listening, "Tomando notas", "Detecté una charla en la que participás.")
-            state == CaptureState.IDLE_HOME -> Triple(Brand.Listening, "Escuchando en casa", "Filtro anti-TV reforzado. La tele y los videos van aparte.")
-            state == CaptureState.AMBIENT_WATCH -> Triple(Brand.Listening, "Escuchando", "Atento a tus charlas. La tele, los videos y la música van aparte.")
+            state == CaptureState.IDLE_HOME -> Triple(Brand.Listening, "Atenta a «Cuni»", idle)
+            state == CaptureState.AMBIENT_WATCH -> Triple(Brand.Listening, "Atenta a «Cuni»", idle)
             state == CaptureState.PRIVATE_MODE -> Triple(Brand.Paused, "Modo privado", "Micrófono cerrado. Nada se escucha ni se guarda.")
             state == CaptureState.BATTERY_SAVER -> Triple(Brand.Warning, "Ahorro de batería", "Micrófono cerrado hasta que cargues el teléfono.")
             else -> Triple(Brand.Warning, "Equipo caliente", "Pausa breve para cuidar el teléfono.")

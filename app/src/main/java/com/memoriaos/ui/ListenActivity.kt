@@ -209,6 +209,7 @@ class ListenActivity : ComponentActivity() {
             answer.value = r.text
             if (r.speak && !graph.tts.speakAndWait(r.text)) status.value = "No pude hablar: revisá el volumen del teléfono"
             // Te sigue escuchando sola: no hace falta tocar nada para seguir la charla.
+            else if (com.memoriaos.work.TalkRecorder.starting) finishQuietly()   // el micrófono es para la grabación
             else if (!isFinishing) { kotlinx.coroutines.delay(350); heard.value = ""; retried = false; start(following = true) }
         }
     }

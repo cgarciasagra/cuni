@@ -31,6 +31,8 @@ object VoiceCommands {
         data class Note(val text: String) : Command()
         /** "Cuni, estacioné acá": guardar dónde quedó el auto. */
         object Parked : Command()
+        /** "Cuni, grabá esta charla": guarda todo lo que se diga hasta "Cuni, listo". */
+        object Record : Command()
     }
     enum class Channel { WHATSAPP, EMAIL, ANY }
 
@@ -110,6 +112,9 @@ object VoiceCommands {
     private val noteRe = Regex("""^(?:acordate|acuerdate|recorda|anota|anotá|guarda|guardá|registra|registrá)\s+que\s+(.{6,})""", RegexOption.IGNORE_CASE)
     private val objectRe = Regex("""^(?:deje|dejé|guarde|guardé|puse|meti|metí|escondi|escondí)\s+(?:las|los|el|la|mis|mi)\s+.+\s(?:en|arriba de|abajo de|adentro de|al lado de|detras de|detrás de)\s.+""", RegexOption.IGNORE_CASE)
     private val parkedRe = Regex("""^(?:estacion[eé]|dej[eé] (?:el|mi) (?:auto|coche|carro|moto)|el (?:auto|coche) (?:est[aá]|qued[oó]) ac[aá])(?=[\s,.!?]|$)""", RegexOption.IGNORE_CASE)
+    private const val TALK = "(?:charla|conversacion|reunion|consulta|clase|entrevista|visita|platica)"
+    private val recordRe = Regex("""^(?:por favor,? )?(?:(?:podes|podrias|quiero que|necesito que|empeza a|empieza a|comenza a|ponete a|anda) )?(?:me )?(?:(?:graba|grabame|grabar|grabes|graves|guarda|guardame|guardar|guardes|registra|registrar|registres|escucha|escuchar|escuches|toma nota|tomar nota|tomes nota|toma notas|tomar notas|tomes notas|anota|anotar|anotes)(?: de| en)?(?: todo)? (?:lo que (?:hablamos|hablemos|decimos|digamos|vamos a hablar|se dice|se diga)|(?:esta|la|nuestra|toda la|toda esta|mi) $TALK)|(?:graba|grabar|empeza a grabar|empieza a grabar|comenza a grabar|ponete a grabar|toma notas|tomar notas|toma nota)(?: ahora| ya| desde ahora| por favor)*[.! ]*$)""")
+    private val stopRecordRe = Regex("""^(?:(?:deja|para|termina|basta|corta|frena) (?:de )?(?:grabar|tomar notas?|la grabacion|(?:de )?(?:guardar|escuchar|grabar) (?:la|esta) $TALK)|(?:termino|termina|finaliza|cerra|se termino) (?:la|esta) (?:grabacion|$TALK))""")
     private val stopShort = Regex("""(?:listo|ya esta|terminamos|ya terminamos)\s+(?:de\s+)?(?:memori(?:a|i)(?:n|x|cs|ks)|[ck]un[iy])""")
     private const val CH = "(whats\\s?app|wasap|guasap|wsp|wpp|watsap|mensaje|mail|e-?mail|correo)"
     private val message1 = Regex("""(?:mand[aá]le|mandarle|envi[aá]le|enviarle|escrib[ií]le|escribirle|mand[aá]|envi[aá])\s+(?:un|una)\s+$CH,?\s+(?:a|al|para)\s+$NAME\s*[,:]?\s*(?:diciendo(?:le)?|que\s+diga|con\s+el\s+texto)?\s*(?:que\s+)?(.+)""", RegexOption.IGNORE_CASE)
@@ -193,6 +198,8 @@ object VoiceCommands {
         if (trigger.find(n)?.range?.first == 0) return Command.Reminder(canonicalReminder(clean(raw)))
         message1.find(body)?.let { m -> msg(m.groupValues[1], m.groupValues[2], m.groupValues[3])?.let { return it } }
         message2.find(body)?.let { m -> msg(m.groupValues[2], m.groupValues[1], m.groupValues[3])?.let { return it } }
+        if (hasWake && recordRe.containsMatchIn(n.trimStart('¿', '¡', ' '))) return Command.Record
+        if (stopRecordRe.containsMatchIn(n.trimStart('¿', '¡', ' '))) return Command.StopPerson(null, forget = false)
         if (parkedRe.containsMatchIn(body)) return Command.Parked
         noteRe.find(body)?.let { m -> return Command.Note(m.groupValues[1].trim().replaceFirstChar { it.uppercase() }) }
         if (objectRe.containsMatchIn(body)) return Command.Note(body.replaceFirstChar { it.uppercase() })

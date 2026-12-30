@@ -27,12 +27,16 @@ data class PipelineConfig(
     val conversationEndMs: Long = 90_000,
     val maxEpisodeMs: Long = 30 * 60_000L,
     val ownerOnly: Boolean = false,
+    /** Abrir charlas sola. false = sólo se guarda lo que se pide grabar. */
+    val autoRecord: Boolean = true,
+    /** Una grabación pedida se termina sola tras este silencio (se olvidaron de cortarla). */
+    val forcedSilenceMs: Long = 10 * 60_000L,
 ) {
     companion object {
         /** @param ownerWindowMin minutos que una voz ajena sigue guardándose después de que hablaste (1, 2 o 5). */
-        fun forState(state: CaptureState, ownerOnly: Boolean, ownerWindowMin: Int = 2): PipelineConfig {
+        fun forState(state: CaptureState, ownerOnly: Boolean, ownerWindowMin: Int = 2, autoRecord: Boolean = true): PipelineConfig {
             val window = ownerWindowMin.coerceIn(1, 10) * 60_000L
-            val base = PipelineConfig(ownerOnly = ownerOnly, ownerLookbackMs = window, conversationEndMs = maxOf(90_000L, window + 30_000L))
+            val base = PipelineConfig(ownerOnly = ownerOnly, autoRecord = autoRecord, ownerLookbackMs = window, conversationEndMs = maxOf(90_000L, window + 30_000L))
             // En casa la TV es el enemigo #1: umbral de música más estricto y rechazo de parlante más agresivo.
             return if (state == CaptureState.IDLE_HOME) base.copy(musicThreshold = 0.35f, loudspeakerRejectThreshold = 0.6f) else base
         }
@@ -104,7 +108,7 @@ class AudioFilterPipeline(
     /** Las voces que le enseñaste con «¿Quién era?». */
     @Volatile var learned: VoiceMemory? = null
     enum class Heard { TV, PHONE, MUSIC, VOICES, SELF }
-    private fun background(seg: SpeechSegment) = onBackground?.invoke(seg, when {
+    private fun background(seg: SpeechSegment) = heardAside(seg, when {
         seg.isOwner -> Heard.SELF
         seg.taught == VoiceKind.OTHER -> Heard.VOICES
         stats.tvOn || tv.isBackground(seg.voice) -> Heard.TV
@@ -131,6 +135,10 @@ class AudioFilterPipeline(
     fun requestCut() { cutRequested = true }
     private fun forced(now: Long) = now < forcedUntilWallMs
     private var episodeForced = false
+    private var lastVoiceMs = 0L
+    /** Se cortó sola una grabación pedida: hacía mucho que no hablaba nadie. */
+    @Volatile var onForcedIdle: (() -> Unit)? = null
+    private fun heardAside(seg: SpeechSegment, k: Heard) { if (config.autoRecord) onBackground?.invoke(seg, k) }
     val stats = PipelineStats().also { it.ownerThreshold = anchor.threshold }
     val tv = TvGuard()
 
@@ -228,11 +236,12 @@ class AudioFilterPipeline(
         if (musicAvg >= cfg.musicThreshold) {
             if (!openWithPhone) tv.media(now, keep * FRAME_MS.toLong())
             stats.droppedMusic++; trace?.invoke("musica ${keep * FRAME_MS}ms m=$musicAvg")
-            onBackground?.invoke(SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, FloatArray(0), musicAvg, vadAvg, 0f, false, 0f), Heard.MUSIC)
+            heardAside(SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, FloatArray(0), musicAvg, vadAvg, 0f, false, 0f), Heard.MUSIC)
             return
         }
         // Capa 2
         val endMs = openStartMs + keep * FRAME_MS
+        lastVoiceMs = endMs
         val tvOn = tv.tvOn(now)
         stats.tvOn = tvOn
         val vs = embedder.score(anchor.embedding, samples)
@@ -267,9 +276,9 @@ class AudioFilterPipeline(
         // Para GUARDAR sí importa: una voz de parlante que no es la tuya no entra en las charlas.
         if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && taught?.kind != VoiceKind.OTHER && ls >= cfg.loudspeakerRejectThreshold) {
             stats.droppedLoudspeaker++; trace?.invoke("parlante ${keep * FRAME_MS}ms sim=$sim ls=$ls")
-            onBackground?.invoke(seg, if (openWithPhone) Heard.PHONE else Heard.TV); return
+            heardAside(seg, if (openWithPhone) Heard.PHONE else Heard.TV); return
         }
-        if (openWithPhone && !forced(now)) { stats.droppedPhone++; trace?.invoke("celular ${seg.durationMs}ms"); onBackground?.invoke(seg, Heard.PHONE); return }
+        if (openWithPhone && !forced(now)) { stats.droppedPhone++; trace?.invoke("celular ${seg.durationMs}ms"); heardAside(seg, Heard.PHONE); return }
         route(seg, now)
     }
 
@@ -282,6 +291,8 @@ class AudioFilterPipeline(
         if (probablyOwner) { seg.allowed = true; lastOwnerSpeechMs = seg.endMs }
         val id = episodeId
         if (id != null) { emit(id, seg); return }
+        // Sólo cuando se lo pedís: lo demás no se guarda en ningún lado.
+        if (!cfg.autoRecord && !forced(now)) { pending.clear(); return }
 
         pending.addLast(seg)
         while (pending.isNotEmpty() && now - pending.first().endMs > cfg.ownerLookbackMs) background(pending.removeFirst())
@@ -296,7 +307,7 @@ class AudioFilterPipeline(
         val id = sink.onConversationStarted(first.startMs, forced)
         episodeId = id
         episodeForced = forced
-        episodeStartMs = first.startMs
+        episodeStartMs = first.startMs; lastVoiceMs = maxOf(lastVoiceMs, first.endMs)
         ownerPresent = false
         episodeSpeechMs = 0
         stats.episodes++
@@ -311,7 +322,7 @@ class AudioFilterPipeline(
         onConversationActive(true)
     }
 
-    private fun dropTv(seg: SpeechSegment) { stats.droppedTv++; trace?.invoke("tele ${seg.durationMs}ms sim=${seg.ownerSim}"); onBackground?.invoke(seg, Heard.TV) }
+    private fun dropTv(seg: SpeechSegment) { stats.droppedTv++; trace?.invoke("tele ${seg.durationMs}ms sim=${seg.ownerSim}"); heardAside(seg, Heard.TV) }
 
     private fun emit(id: Long, seg: SpeechSegment, skipOwnerCheck: Boolean = false) {
         val cfg = config
@@ -332,7 +343,10 @@ class AudioFilterPipeline(
         val id = episodeId ?: return
         val cfg = config
         if (now - episodeStartMs >= cfg.maxEpisodeMs) { endEpisode(id, now); return }
-        if (forced(now)) return                         // grabación forzada: no se corta por silencio del dueño
+        if (forced(now)) {                              // grabación pedida: no se corta porque no hables
+            if (now - lastVoiceMs >= cfg.forcedSilenceMs) { forcedUntilWallMs = 0L; endEpisode(id, now); onForcedIdle?.invoke() }
+            return
+        }
         if (episodeForced) { endEpisode(id, now); return } // terminó el modo forzado: se cierra ese episodio
         if (now - lastOwnerSpeechMs >= cfg.conversationEndMs) endEpisode(id, now)
     }

@@ -188,6 +188,7 @@ Para preguntas de hora, fecha o clima usá los datos de abajo. Si te piden charl
 alentá el contacto con personas queridas; no sos psicóloga ni médica: no diagnosticás ni hablás de medicamentos o dosis.
 Si cuenta algo muy angustiante o de hacerse daño, respondé con calidez y sugerí llamar al 135 o a alguien de confianza.
 RESPONDÉ SIEMPRE con un solo JSON, sin nada más: {"decir": "<lo que Cuni dice>", "orden": "<frase de la acción o vacío>", "seguir": <true si le hiciste una pregunta y esperás respuesta, si no false>, "ignorar": false}
+Para grabar una charla la orden es "grabá esta charla"; para terminar, "dejá de grabar".
 """.trimIndent()
     }
 }

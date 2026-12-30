@@ -8,8 +8,8 @@ enum class CaptureState {
     val micOn: Boolean get() = this == IDLE_HOME || this == AMBIENT_WATCH || this == CONVERSATION_ACTIVE
 
     val label: String get() = when (this) {
-        IDLE_HOME -> "En casa · filtro anti-TV estricto"
-        AMBIENT_WATCH -> "Atento"
+        IDLE_HOME -> "Atenta a «Cuni»"
+        AMBIENT_WATCH -> "Atenta a «Cuni»"
         CONVERSATION_ACTIVE -> "Conversación en curso"
         PRIVATE_MODE -> "Modo privado · micrófono cerrado"
         BATTERY_SAVER -> "Ahorro de batería · micrófono cerrado"

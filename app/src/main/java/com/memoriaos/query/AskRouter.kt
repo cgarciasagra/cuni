@@ -21,7 +21,8 @@ object AskRouter {
             is VoiceCommands.Command.Message -> Reply("Abro el mensaje para ${cmd.name}.", needsApp = true)
             is VoiceCommands.Command.StartPerson -> { com.memoriaos.work.PersonCapture.start(ctx, cmd.name, announce = true)
                 Reply("Listo: guardo todo lo de ${cmd.name} desde ahora.", speak = false) }
-            is VoiceCommands.Command.StopPerson -> Reply(com.memoriaos.work.PersonCapture.stop(ctx, cmd.name, cmd.forget, announce = true) ?: "No estaba guardando a nadie.", speak = false)
+            is VoiceCommands.Command.StopPerson -> Reply(com.memoriaos.work.TalkRecorder.stop(ctx, cmd.name, cmd.forget, announce = true) ?: "No estaba grabando nada.", speak = false)
+            VoiceCommands.Command.Record -> Reply(com.memoriaos.work.TalkRecorder.start(ctx))
             VoiceCommands.Command.Parked -> Reply(Parking.park(ctx))
             is VoiceCommands.Command.Note, is VoiceCommands.Command.Reminder -> {
                 val text = (cmd as? VoiceCommands.Command.Note)?.text ?: (cmd as VoiceCommands.Command.Reminder).text

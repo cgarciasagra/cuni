@@ -9,6 +9,8 @@
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Para saber dónde estás al pedir ayuda con la pantalla bloqueada. Sólo se consulta en el momento. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Alarmas de recordatorios: encender la pantalla con el motivo y vibrar. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
@@ -73,7 +75,7 @@
         <service
             android:name=".service.MemoryForegroundService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone|location" />
 
         <!-- Nota rápida desde Ajustes rápidos: "recordame mañana a las 10 llamar al plomero" -->
         <service

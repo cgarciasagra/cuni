@@ -205,7 +205,7 @@ object VoiceAssistant {
                 return
             }
             is com.memoriaos.nlp.VoiceCommands.Command.Message, is com.memoriaos.nlp.VoiceCommands.Command.StartPerson,
-            is com.memoriaos.nlp.VoiceCommands.Command.StopPerson, com.memoriaos.nlp.VoiceCommands.Command.Parked -> {
+            is com.memoriaos.nlp.VoiceCommands.Command.StopPerson, com.memoriaos.nlp.VoiceCommands.Command.Parked, com.memoriaos.nlp.VoiceCommands.Command.Record -> {
                 val r = AskRouter.handle(ctx, "Cuni, ${question.trim()}", allowAi = false)
                 if (r.speak || r.text.isNotBlank()) reply(ctx, r.text)
                 return
@@ -304,12 +304,15 @@ object VoiceAssistant {
     }
     @Volatile private var thinkingSince = 0L
 
+    /** Cierra la charla con Cuni sin decir nada. */
+    fun quiet() { answeredAt = 0L; pending = null; thinkingSince = 0L; AiBrain.endTalk() }
+
     private val reClose = Regex("""(?:(?:no|bueno|listo|ok|dale|perfecto),? )?(?:(?:muchas |mil |muchisimas )?gracias|nada(?: mas)?|eso es todo|eso nada mas|chau|hasta luego|nos vemos|deja|dejalo|no hace falta|ya esta|listo)(?:,? (?:gracias|cuni|chau|nada mas))*""")
     /** "Gracias", "nada más", "listo": terminó la charla. */
     fun closes(text: String): Boolean = reClose.matches(TextNorm.normalize(text).replace(Regex("[^a-zñ, ]"), "").trim())
     private fun endTalk(ctx: Context, text: String) {
         // "Listo" mientras se guarda lo de una persona: termina eso.
-        if (ctx.graph.settings.activeCapture() != null && !TextNorm.normalize(text).contains("gracias")) kotlinx.coroutines.runBlocking { com.memoriaos.work.PersonCapture.stop(ctx, null, false) }
+        if (!TextNorm.normalize(text).contains("gracias")) kotlinx.coroutines.runBlocking { com.memoriaos.work.TalkRecorder.stop(ctx, null, false) }?.let { quiet(); lastReply = it; return }
         val bye = if (TextNorm.normalize(text).contains("gracias")) "De nada." else "Dale."
         lastReply = bye; answeredAt = 0L; pending = null; thinkingSince = 0L; AiBrain.endTalk()
         com.memoriaos.service.CommandLog.answered(bye, Assistant.PHONE)

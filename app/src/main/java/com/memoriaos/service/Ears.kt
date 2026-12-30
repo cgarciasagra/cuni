@@ -46,7 +46,7 @@ class Ears(
     @Volatile var inTalk: (startWall: Long) -> Boolean = { false }
     /** Cuni preguntó algo que no puede perderse ("¿Llamo a Laura?"): vale cualquier voz, aunque suene lejos. */
     @Volatile var urgent: () -> Boolean = { false }
-    /** Hay una charla entre personas grabándose. */
+    /** Se está grabando una charla entre personas: tu voz sigue valiendo igual; las de los demás, sólo si dicen «Cuni». */
     @Volatile var amongPeople: () -> Boolean = { false }
     /** Cómo avisa que te escuchó (en las pruebas no hay parlante). */
     @Volatile var say: (String) -> Unit = { ctx.graph.tts.speak(it, cooldownMs = 150) }
@@ -124,7 +124,7 @@ class Ears(
 
     private fun careFor(s: Said) = when {
         (attentive(s.startWall) || urgent() || inTalk(s.startWall)) && fromWhoWasTalking(s) -> Care.TALKING
-        s.turn.lengthMs <= 8_000 && !s.background && !amongPeople() && (s.trusted || s.sim >= 0.28f || s.unknown) -> Care.LIKELY
+        s.turn.lengthMs <= 8_000 && !s.background && (s.trusted || s.sim >= 0.28f || s.unknown && !amongPeople()) -> Care.LIKELY
         else -> Care.PASSING
     }
 
@@ -228,6 +228,7 @@ class Ears(
         is VoiceCommands.Command.Message -> "Mensaje para ${c.name}"
         is VoiceCommands.Command.StartPerson -> "Escuchar a ${c.name}"
         is VoiceCommands.Command.StopPerson -> "Terminar de escuchar"
+        VoiceCommands.Command.Record -> "Grabar la charla"
         VoiceCommands.Command.Parked -> "Auto estacionado"
     }
 

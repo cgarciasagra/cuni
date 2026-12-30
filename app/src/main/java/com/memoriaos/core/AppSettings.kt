@@ -260,6 +260,19 @@ class AppSettings(context: Context) {
     var trustedPhone: String
         get() = prefs.getString("trusted_phone", "").orEmpty()
         set(v) = prefs.edit().putString("trusted_phone", v.trim()).apply()
+    /** Al pedir ayuda, mandarle por SMS dónde estás y tus datos. */
+    var sosMessage: Boolean
+        get() = prefs.getBoolean("sos_message", true)
+        set(v) = prefs.edit().putBoolean("sos_message", v).apply()
+    /** Lo que quieras que sepa quien te ayude (domicilio, obra social, alergias…). Sólo sale en ese mensaje. */
+    var sosInfo: String
+        get() = prefs.getString("sos_info", "").orEmpty()
+        set(v) = prefs.edit().putString("sos_info", v.take(300)).apply()
+    /** true = guarda sola todas las charlas; false = sólo cuando se lo pedís («Cuni, grabá esta charla»). */
+    var autoRecord: Boolean
+        get() = prefs.getBoolean("auto_record", false)
+        set(v) = prefs.edit().putBoolean("auto_record", v).apply()
+
     var readMessagesAloud: Boolean
         get() = prefs.getBoolean("read_msgs_aloud", false)
         set(v) = prefs.edit().putBoolean("read_msgs_aloud", v).apply()
