@@ -1123,7 +1123,7 @@ class FullSystemTest {
         C.fakeCall = { calls += it.phone }; C.autoCallMs = 2_000
         g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
         com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
-        check("ayuda_espera_cualquier_voz", com.memoriaos.query.VoiceAssistant.expectsReply())
+        check("ayuda_espera_cualquier_voz", com.memoriaos.query.VoiceAssistant.inTalk(ctx, System.currentTimeMillis()) && C.waiting)
         C.onReply(ctx, "en el partido de ayer no hubo ningún gol")
         w = 0; while (calls.isEmpty() && w < 40_000) { Thread.sleep(500); w += 500 }
         check("ayuda_sin_respuesta_llama_igual", calls.toList() == listOf("1155550000") && C.pending == null, "$calls a los $w ms")

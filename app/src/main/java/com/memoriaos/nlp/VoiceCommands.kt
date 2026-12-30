@@ -149,7 +149,7 @@ object VoiceCommands {
 
     private val wakeStrict = Regex("(?<![\\p{L}])$WAKE(?![\\p{L}])[,.:!?]*", RegexOption.IGNORE_CASE)
     /** "Le conté a Cuni…", "eso de Cuni": hablan DE Cuni, no con ella. */
-    private val aboutHer = setOf("a", "de", "con", "la", "el", "para", "por", "que", "es", "llama", "llamado", "llamada", "sin", "y", "esta", "este")
+    private val aboutHer = setOf("a", "de", "con", "la", "el", "para", "por", "que", "llama", "llamado", "llamada", "sin", "y", "esta", "este")
 
     /** La frase desde «Cuni» en adelante ("bueno, Cuni, ¿qué hora es?" → "Cuni, ¿qué hora es?"), o null si no la nombra. */
     fun wakeForm(raw: String): String? {
@@ -160,7 +160,7 @@ object VoiceCommands {
         val m = wakeStrict.findAll(t).lastOrNull() ?: return null
         val before = t.substring(0, m.range.first).trim().trimEnd(',', ' ')
         val after = t.substring(m.range.last + 1).trim()
-        if (TextNorm.tokens(before).lastOrNull() in aboutHer) return null
+        if (t.substring(0, m.range.first).trimEnd().lastOrNull()?.let { it.isLetter() } == true && TextNorm.tokens(before).lastOrNull() in aboutHer) return null
         if (after.any { it.isLetter() }) return "Cuni, $after"
         // Al final: "¿qué hora es, Cuni?"
         return if (TextNorm.tokens(before).size <= 14) "Cuni, $before" else "Cuni"
