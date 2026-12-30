@@ -479,7 +479,7 @@ internal fun MainActivity.SettingsScreen() {
             var sending by remember { mutableStateOf(false) }
             val sosScope = rememberCoroutineScope()
             MCard(padding = 0.dp) {
-                SettingRow("En una ayuda, mandarle dónde estoy", "Además de llamarla, le manda un SMS con tu nombre, la hora, la dirección, el mapa y los datos de abajo. Le llega aunque no pueda atender, y no necesita internet.",
+                SettingRow("En una ayuda, mandarle dónde estoy", "Además de llamarla, le manda un SMS con tu nombre, la hora, la dirección, el mapa y los datos de abajo. Le llega aunque no pueda atender, y no necesita internet. Si te movés, le manda el nuevo lugar cada 5 minutos durante media hora («Cuni, estoy bien» lo corta).",
                     res = R.drawable.ic_shield, trailing = { Switch(sos, { sos = it; s.sosMessage = it }) })
                 if (sos) Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
                     OutlinedTextField(info, { info = it.take(300); s.sosInfo = info }, Modifier.fillMaxWidth(), minLines = 2, label = { Text("Datos para quien te ayude") },

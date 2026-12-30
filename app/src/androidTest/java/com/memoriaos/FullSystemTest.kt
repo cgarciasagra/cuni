@@ -1169,6 +1169,26 @@ class FullSystemTest {
         val m = sos.firstOrNull().orEmpty()
         check("ayuda_manda_donde_estoy", m.startsWith("1155550000|AYUDA: Christian") && m.contains("-34.60370,-58.38160") && m.contains("Rivadavia 1234") && m.contains("911"), m)
         check("ayuda_lo_dice", C.lastSaid.contains("dónde estás"), C.lastSaid)
+        // Si se mueve, le llega el lugar nuevo; quieta, no. «Estoy bien» lo corta.
+        com.memoriaos.work.Sos.followEveryMs = 2_000
+        com.memoriaos.work.Sos.resetForTest(); sos.clear(); calls.clear()
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda"); C.onReply(ctx, "sí")
+        w = 0; while (sos.isEmpty() && w < 40_000) { Thread.sleep(500); w += 500 }
+        Thread.sleep(5_000); val still = sos.size
+        com.memoriaos.query.Locator.testOverride = android.location.Location("prueba").apply { latitude = -34.61370; longitude = -58.38160; accuracy = 12f; time = System.currentTimeMillis() }
+        w = 0; while (sos.size < 2 && w < 30_000) { Thread.sleep(500); w += 500 }
+        check("ayuda_sigue_mandando_si_se_mueve", still == 1 && sos.size == 2 && sos.last().contains("se movió") && sos.last().contains("-34.61370"), sos.toList())
+        val fine = com.memoriaos.query.Assistant.answer(ctx, "Ya estoy bien").spokenText
+        com.memoriaos.query.Locator.testOverride = android.location.Location("prueba").apply { latitude = -34.62370; longitude = -58.38160; accuracy = 12f; time = System.currentTimeMillis() }
+        Thread.sleep(6_000)
+        check("estoy_bien_corta_la_ubicacion", fine.contains("Dejo de mandar") && sos.size == 2, "$fine ${sos.size}")
+        // Ambulancia y 911: el número queda puesto; también se puede cambiar en el momento.
+        com.memoriaos.query.Assistant.answer(ctx, "Ayuda"); C.onReply(ctx, "mejor una ambulancia")
+        check("cambia_a_la_ambulancia", calls.last() == "107" && C.lastSaid.contains("107") && C.lastSaid.contains("911"), "$calls ${C.lastSaid}")
+        val amb = com.memoriaos.query.Assistant.answer(ctx, "Ambulancia").spokenText
+        check("pide_la_ambulancia", amb.contains("107") && C.pending?.phone == "107", amb); C.onReply(ctx, "no")
+        com.memoriaos.work.Sos.followEveryMs = 5 * 60_000L; com.memoriaos.work.Sos.stopFollowing()
+        calls.clear(); calls += "1155550000"; sos.clear(); sos += "previo"
         com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
         val si = com.memoriaos.query.Assistant.answer(ctx, "Sí").spokenText
         check("ayuda_con_si_llama", calls.size == 2 && si.contains("Laura"), si)

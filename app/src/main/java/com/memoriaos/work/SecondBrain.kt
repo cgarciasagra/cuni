@@ -51,7 +51,7 @@ object Notifier {
     }
 
     fun post(ctx: Context, channel: String, id: Int, title: String, text: String, tab: String = "inicio",
-             action: NotificationCompat.Action? = null, contentIntent: PendingIntent? = null) {
+             action: NotificationCompat.Action? = null, contentIntent: PendingIntent? = null, actions: Array<NotificationCompat.Action> = emptyArray()) {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
             android.os.Build.VERSION.SDK_INT >= 33) return
         ensureChannels(ctx)
@@ -66,6 +66,7 @@ object Notifier {
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
         action?.let(b::addAction)
+        actions.forEach(b::addAction)
         ctx.getSystemService(NotificationManager::class.java).notify(id, b.build())
     }
 }

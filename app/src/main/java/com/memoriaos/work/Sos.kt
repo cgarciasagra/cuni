@@ -37,7 +37,29 @@ object Sos {
     @Volatile private var lastAt = 0L
     /** Sólo pruebas: en vez de mandar el SMS. */
     @Volatile var fakeSms: ((phone: String, text: String) -> Boolean)? = null
-    fun resetForTest() { lastAt = 0L }
+    fun resetForTest() { lastAt = 0L; following?.cancel(); following = null }
+
+    // Después del pedido: cada 5 minutos, durante media hora, manda de nuevo dónde está si se movió.
+    @Volatile var followEveryMs = 5 * 60_000L
+    private const val FOLLOW_TIMES = 6
+    private const val MOVED_M = 150f
+    @Volatile private var following: kotlinx.coroutines.Job? = null
+    /** "Cuni, estoy bien": deja de mandar. true si estaba mandando. */
+    fun stopFollowing(): Boolean { val on = following?.isActive == true || System.currentTimeMillis() - lastAt < 3 * 60_000L && stoppedAt < lastAt; stoppedAt = System.currentTimeMillis(); following?.cancel(); following = null; return on }
+    private fun follow(app: Context, phone: String, from: Location?) {
+        following?.cancel()
+        following = scope.launch {
+            var last = from
+            repeat(FOLLOW_TIMES) {
+                delay(followEveryMs)
+                val l = withTimeoutOrNull(60_000) { Locator.current(app, precise = true, timeoutMs = 25_000) } ?: return@repeat
+                val prev = last
+                // Sólo una lectura nueva y un cambio mayor que el error del GPS: si está quieta, no se mandan SMS de más.
+                if (System.currentTimeMillis() - l.time > 2 * 60_000L || prev != null && l.distanceTo(prev) < maxOf(MOVED_M, l.accuracy + prev.accuracy)) return@repeat
+                if (deliver(app, phone, "${name(app)} se movió. ${place(app, l)}")) last = l
+            }
+        }
+    }
 
     fun smsAllowed(ctx: Context) = fakeSms != null || ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
     fun ready(ctx: Context) = ctx.graph.settings.let { it.sosMessage && it.trustedPhone.isNotBlank() } && smsAllowed(ctx)
@@ -56,15 +78,18 @@ object Sos {
             val text = message(app, now, first, services)
             if (!deliver(app, phone, text)) { delay(if (fakeSms != null) 100 else 15_000); if (!deliver(app, phone, text)) { failed(app); return@launch } }
             Notifier.post(app, Notifier.CH_REMINDER, 4_730 + 1, "Le mandé tu ubicación a ${who(app)}", text)
+            var sentAt = first
             if (!good(first)) {
                 val better = withTimeoutOrNull(90_000) { Locator.current(app, precise = true, timeoutMs = 40_000) }
                 if (better != null && (first == null || better.time > first.time && (better.accuracy < first.accuracy * 0.6f || better.distanceTo(first) > 150)))
-                    deliver(app, phone, "Ubicación más exacta de ${name(app)}: ${place(app, better)}")
+                    if (deliver(app, phone, "Ubicación más exacta de ${name(app)}: ${place(app, better)}")) sentAt = better
             }
+            if (stoppedAt < now) follow(app, phone, sentAt)
         }
         return true
     }
 
+    @Volatile private var stoppedAt = 0L
     private fun good(l: Location?) = l != null && l.accuracy <= 100 && System.currentTimeMillis() - l.time < 3 * 60_000L
     private fun who(ctx: Context) = ctx.graph.settings.trustedName.ifBlank { "tu persona de confianza" }
     private fun name(ctx: Context) = ctx.graph.settings.ownerName.ifBlank { "la persona que usa este teléfono" }
@@ -88,11 +113,11 @@ object Sos {
         val battery = runCatching { ctx.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) }.getOrNull()?.takeIf { it in 1..100 }
         return listOfNotNull(
             if (test) "PRUEBA, no pasa nada. Así te avisaría Cuni:" else null,
-            "AYUDA: ${name(ctx)} pidió ayuda a las $time" + (if (services) " y quiso llamar al 911." else "."),
+            "AYUDA: ${name(ctx)} pidió ayuda a las $time" + (if (services) " y quiso llamar a emergencias." else "."),
             loc?.let { (if (System.currentTimeMillis() - it.time < 3 * 60_000L) "Está AHORA en (GPS): " else "Último lugar conocido (GPS): ") + place(ctx, it) } ?: "El GPS todavía no encontró dónde está; si lo encuentra, te mando otro mensaje.",
             s.sosInfo.takeIf { it.isNotBlank() }?.let { "Datos: " + it.replace(Regex("\\s*\\n\\s*"), ". ") },
             battery?.let { "Batería: $it%." },
-            "Si no te atiende, andá o llamá al 911. (Mensaje automático de Cuni)",
+            "Si no te atiende, andá o pedí una ambulancia: 107 o 911, y dales esta ubicación. Si se mueve, te aviso. (Mensaje automático de Cuni)",
         ).joinToString("\n")
     }
 

@@ -376,4 +376,16 @@ class LogicTest {
         for (t in listOf("Cuni, listo", "Cuni, dejá de grabar", "Cuni, terminá la grabación", "Cuni, dejá de tomar notas", "Cuni, pará de grabar", "Cuni, terminó la reunión"))
             assertTrue(t, V.parse(t, true) is com.memoriaos.nlp.VoiceCommands.Command.StopPerson)
     }
+
+    @Test fun aQuienLlamarEnUnaEmergencia() {
+        val H = com.memoriaos.work.HelpWords
+        for ((q, n) in listOf("llamá a una ambulancia" to "107", "necesito una ambulancia ya" to "107", "llamá al 107" to "107", "llamá al SAME" to "107", "ambulancia" to "107",
+            "llamá a los bomberos" to "100", "bomberos" to "100", "llamá al 911" to "911", "llamá a la policía" to "911", "llamá a emergencias" to "911")) {
+            assertEquals(q, H.Need.SERVICES, H.need(q)); assertEquals(q, n, H.which(q))
+        }
+        for (q in listOf("quién inventó la ambulancia", "pasó una ambulancia por la puerta", "recordame llamar a la ambulancia mañana")) assertEquals(q, null, H.need(q))
+        assertEquals("107", H.instead("mejor una ambulancia")); assertEquals("911", H.instead("no, al 911")); assertEquals(null, H.instead("sí, dale")); assertEquals(null, H.instead("no necesito ambulancia"))
+        for (q in listOf("ya estoy bien", "estoy bien", "falsa alarma", "Cuni, estoy bien")) assertTrue(q, H.fine(q))
+        for (q in listOf("no estoy bien", "me siento mal", "quiero saber si estoy bien")) assertFalse(q, H.fine(q))
+    }
 }

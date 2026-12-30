@@ -37,6 +37,7 @@ object Assistant {
         if (com.memoriaos.work.CallHelper.waiting && com.memoriaos.work.CallHelper.onReply(ctx, text)) return QueryResult.Text(com.memoriaos.work.CallHelper.lastSaid)
         com.memoriaos.work.CallHelper.parse(text)?.let { return QueryResult.Text(com.memoriaos.work.CallHelper.ask(ctx, it)) }
         if (com.memoriaos.work.FamilyAlert.isOk(text)) com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { return QueryResult.Text(it) }
+        if (com.memoriaos.work.HelpWords.fine(text) && com.memoriaos.work.Sos.stopFollowing()) return QueryResult.Text("Qué bueno. Dejo de mandar tu ubicación. Avisale vos a ${ctx.graph.settings.trustedName.ifBlank { "tu persona de confianza" }} que estás bien.")
         // La hora y la fecha las sabe el teléfono: al instante y también sin internet.
         Clock.fast(text)?.let { AiBrain.remember(text, it); return QueryResult.Text(it) }
         // Qué guarda y qué no: lo contesta el teléfono con los datos reales (la IA lo inventaba).
@@ -75,6 +76,7 @@ object Assistant {
         if (com.memoriaos.work.Companion.isCrisis(text)) { com.memoriaos.work.Companion.begin(ctx, text); return QueryResult.Text(com.memoriaos.work.Companion.crisisReply(ctx)) }
         com.memoriaos.work.CallHelper.parse(text)?.let { return QueryResult.Text(com.memoriaos.work.CallHelper.ask(ctx, it)) }
         if (com.memoriaos.work.FamilyAlert.isOk(text)) com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { return QueryResult.Text(it) }
+        if (com.memoriaos.work.HelpWords.fine(text) && com.memoriaos.work.Sos.stopFollowing()) return QueryResult.Text("Qué bueno. Dejo de mandar tu ubicación. Avisale vos a ${ctx.graph.settings.trustedName.ifBlank { "tu persona de confianza" }} que estás bien.")
         com.memoriaos.work.Companion.reply(ctx, text)?.let { return QueryResult.Text(it) }
         if (com.memoriaos.work.Companion.wantsStart(text)) return QueryResult.Text(com.memoriaos.work.Companion.begin(ctx, text))
         // "Cuni, me llamo Carlos" / "decime Carlos": guarda tu nombre.
