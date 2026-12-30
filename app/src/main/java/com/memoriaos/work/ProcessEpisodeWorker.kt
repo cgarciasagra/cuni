@@ -188,7 +188,7 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
             val decision = RelevanceFilter.decide(lines, ownerMs, otherMs, lsMean, persons)
             if (!decision.keep) {
                 // Era la tele: no es una charla tuya, pero tampoco se pierde.
-                if (g.settings.rememberBackground) segments.forEach { MediaMemory.place(applicationContext, com.memoriaos.audio.AudioFilterPipeline.Heard.TV, it.copy(wav = null)) }
+                if (g.settings.rememberBackground) segments.forEach { MediaMemory.place(applicationContext, com.memoriaos.audio.AudioFilterPipeline.Heard.TV, it.copy(file = null)) }
                 g.episodes.commitDiscard(id, decision.userReason); return Result.success()
             }
         }
