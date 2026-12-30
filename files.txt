@@ -1,0 +1,26 @@
+files:
+total 80
+drwxrwx--x 9 u0_a192 u0_a192 4096 2026-12-30 23:05 .
+drwx------ 9 u0_a192 u0_a192 4096 2026-12-30 21:42 ..
+drwx------ 9 u0_a192 u0_a192 4096 2026-12-30 22:53 ambient_raw
+drwx------ 2 u0_a192 u0_a192 4096 2026-12-30 23:00 fondo_pendiente
+drwx------ 2 u0_a192 u0_a192 4096 2026-12-30 22:38 import
+-rw------- 1 u0_a192 u0_a192   24 2026-12-30 23:05 profileInstalled
+drwx------ 2 u0_a192 u0_a192 4096 2026-12-30 22:10 vault
+drwx------ 2 u0_a192 u0_a192 4096 2026-12-30 21:45 voice
+drwx------ 2 u0_a192 u0_a192 4096 2026-12-30 23:05 voice_traces
+drwx------ 2 u0_a192 u0_a192 4096 2026-12-30 23:05 voices
+
+files/voice:
+total 24
+drwx------ 2 u0_a192 u0_a192 4096 2026-12-30 21:45 .
+drwxrwx--x 9 u0_a192 u0_a192 4096 2026-12-30 23:05 ..
+-rw------- 1 u0_a192 u0_a192  780 2026-12-30 22:55 owner_anchor.bin
+total 123560
+drwxrws--- 2 u0_a192 ext_data_rw     4096 2026-12-30 21:41 .
+drwxrws--- 3 u0_a192 ext_data_rw     4096 2026-12-30 21:41 ..
+-rw-rw---- 1 u0_a192 ext_data_rw 59707625 2026-12-30 21:41 ggml-base-q5_1.bin
+-rw-rw---- 1 u0_a192 ext_data_rw 32152673 2026-12-30 21:41 ggml-tiny-q5_1.bin
+-rw-rw---- 1 u0_a192 ext_data_rw  2204103 2026-12-30 21:41 silero_vad.onnx
+-rw-rw---- 1 u0_a192 ext_data_rw 28281165 2026-12-30 21:41 speaker_embedding.onnx
+-rw-rw---- 1 u0_a192 ext_data_rw  4126810 2026-12-30 21:41 yamnet.tflite

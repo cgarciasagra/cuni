@@ -1,0 +1,8 @@
+
+com.memoriaos.SeedFlowTest:.
+
+Time: 1.796
+
+OK (1 test)
+
+

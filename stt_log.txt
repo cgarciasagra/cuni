@@ -1,0 +1,16 @@
+12-30 21:42:28.854  5263  5263 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 21:42:28.858  5263  5263 I AndroidRuntime: Using default boot image
+12-30 21:42:28.858  5263  5263 I AndroidRuntime: Leaving lock profiling enabled
+12-30 21:42:29.005  5263  5263 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+12-30 21:42:29.593  5285  5315 I System.out: MEMORIAN_STT modelos copiados: [] | perfil=MID modelo=ggml-base-q5_1.bin
+12-30 21:42:29.789  5285  5315 I System.out: MEMORIAN_STT segmento seg_1_Yo.wav 7581 ms dueño=true
+12-30 21:42:29.922  5285  5315 I System.out: MEMORIAN_STT segmento seg_2_Otro.wav 7892 ms dueño=false
+12-30 21:42:30.003  5285  5315 I System.out: MEMORIAN_STT segmento seg_3_Yo.wav 5908 ms dueño=true
+12-30 21:42:30.045  5285  5315 I System.out: MEMORIAN_STT segmento seg_4_Otro.wav 4425 ms dueño=false
+12-30 21:44:46.672  5285  5315 I MemorianSTT: bloque de 4 frases (25807 ms de audio) en 136596 ms con local
+12-30 21:44:53.146  5285  5315 I System.out: MEMORIAN_STT resultado=Success {mOutputData=Data {}} en 143099 ms (audio 27 s) estado=DONE decision=KEEP
+12-30 21:44:53.146  5285  5315 I System.out: MEMORIAN_STT error=null
+12-30 21:44:53.147  5285  5315 I System.out: MEMORIAN_STT transcripcion=[Yo] la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia. [Otro] Perfecto, yo te mando los planos nel departamento del lunes. El jueves tengo la entremisa en el banco. [Yo] Buenísimo, de jeras ya ves en el cajón de la entrada, por si las necesitas. [Otro] Vale, gracias. Nos vemos la semana que viene entonces.
+12-30 21:44:53.147  5285  5315 I System.out: MEMORIAN_STT resumen=## Resumen Vos: la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia. Juan: Perfecto, yo te mando los planos nel departamento del lunes. El jueves tengo la entremisa en el banco. Vos: Buenísimo, de jeras ya ves en el cajón de la entrada, por si las necesitas.  ## Personas - Juan  ## Compromisos - Juan: Mandarte los planos nel departamento del lunes  ## Preguntas gancho - ¿Cómo va lo de mandarte los planos nel departamento del lunes?  <!-- motor: reglas-v1 -->
+12-30 21:44:53.158  5285  5315 I System.out: MEMORIAN_STT que_dije=Tu última charla fue hace 4 min con Juan.  Vos: la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia. Juan: Perfecto, yo te mando los planos nel departamento del lunes. El jueves tengo la entremisa en el banco. Vos: Buenísimo, de jeras ya ves en el cajón de la entrada, por si las necesitas.  Lo que dijiste: «la Juan, cómo andas. Te quería contar que mañana las nuestes pasó el presupuesto de la oficia.» «Buenísimo, de jeras ya ves en el cajón de la entrada, por si las necesitas.»  Pendientes: Juan: Mandarte los planos nel departamento del lunes
+12-30 21:44:53.207  5263  5263 I AndroidRuntime: VM exiting with result code 0.

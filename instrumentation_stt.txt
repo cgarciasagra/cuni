@@ -1,0 +1,8 @@
+
+com.memoriaos.RealSttTest:.
+
+Time: 143.575
+
+OK (1 test)
+
+
