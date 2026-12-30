@@ -294,9 +294,9 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
             val b = java.nio.ByteBuffer.wrap(f.readBytes())
             val text = transcribe(FloatArray(b.remaining() / 2) { b.short / 32768f }, l.k, l.name.isNotBlank())
             if (text == null && failed) return
-            f.delete()
             if (text != null && !VoiceCommands.isOnlyWake(text) && VoiceCommands.parse(text, true) == null)
                 runCatching { runBlocking { MediaMemory.place(ctx, l.k, SegmentLine(l.start, l.end, if (l.k == Heard.SELF) "Yo" else l.name.ifBlank { MediaMemory.label(l.k) }, text, null)) } }
+            f.delete()   // recién cuando el texto ya está guardado
         }
     }
 
