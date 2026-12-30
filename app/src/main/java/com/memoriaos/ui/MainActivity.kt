@@ -697,8 +697,8 @@ class MainActivity : ComponentActivity() {
         val discarded = ep.keepDecision == com.memoriaos.data.KeepDecision.DISCARD.name
         val (title, body) = when {
             ep.processingStatus == com.memoriaos.data.ProcessingStatus.RECORDING.name -> "Grabando una charla" to "Empezó a las $time. Se cierra sola cuando dejás de hablar."
-            discarded -> "Descarté lo de las $time" to (ep.summaryMd?.removePrefix("Descartada: ")?.replaceFirstChar { it.uppercase() } ?: "No tenía contenido útil") + "."
-            ep.keepDecision == com.memoriaos.data.KeepDecision.EXPIRED.name -> "No llegué a transcribir lo de las $time" to "Se borró por privacidad después de 72 horas."
+            discarded -> "Lo de las $time no era una charla" to (ep.summaryMd?.removePrefix("Descartada: ")?.replaceFirstChar { it.uppercase() } ?: "No tenía contenido útil") + "."
+            ep.keepDecision == com.memoriaos.data.KeepDecision.EXPIRED.name -> "No llegué a transcribir lo de las $time" to "Pasaron 7 días sin poder pasarlo a texto y se borró."
             else -> "Charla de las $time lista" to "Tocá para verla o preguntá «¿Qué dije?»."
         }
         MCard(onClick = if (!discarded && ep.processingStatus == com.memoriaos.data.ProcessingStatus.DONE.name) ({ openEpisode.value = ep.id; tab.value = "charlas" }) else null,

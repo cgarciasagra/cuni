@@ -353,4 +353,17 @@ class LogicTest {
         assertTrue(!V.unfinished("Cuni, ¿qué hora es?"))
         assertTrue(!V.unfinished("Cuni, recordame a las 5 llamar a mamá"))
     }
+
+    @Test fun todaCharlaSeGuarda() {
+        fun keep(t: String, mine: Long, others: Long) = com.memoriaos.nlp.RelevanceFilter.decide(listOf(com.memoriaos.nlp.TranscriptLine(true, t, "Yo")), mine, others, 0f, emptyList()).keep
+        assertTrue(keep("Hola, ¿qué tal?", 900, 0))
+        assertTrue(keep("Bueno, dale, nos vemos", 1_000, 30_000))
+        assertFalse(keep("", 0, 0))
+        assertFalse(keep("No te pierdas a continuación el último momento", 0, 30_000))
+    }
+    @Test fun preguntasSobreElla() {
+        val A = com.memoriaos.query.AboutMe
+        for (t in listOf("¿Guardás todas las conversaciones?", "vos guardás todo lo que hablo", "¿Me escuchás todo el tiempo?", "¿Grabás las charlas?", "qué guardás", "¿Estás guardando todas las charlas?")) assertTrue(t, A.isAbout(t))
+        for (t in listOf("¿Me escuchás?", "guardá esto", "¿Qué dijo Juan de las charlas?", "¿Escuchás a mamá?", "guardaste el teléfono de Ana")) assertFalse(t, A.isAbout(t))
+    }
 }

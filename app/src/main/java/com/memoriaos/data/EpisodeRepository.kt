@@ -42,7 +42,7 @@ data class SegmentMeta(
  *  4. Borrado: DISCARD => se borra siempre. KEEP => según RetentionPolicy (default: borrar ya).
  *     Se borra DESPUÉS del commit: si el proceso muere en el medio, el janitor ve
  *     keep_decision != PENDING con raw_audio_path != null y termina el borrado.
- *  5. Red de seguridad (RawAudioJanitorWorker): audio sin procesar > 72 h se borra igual (EXPIRED);
+ *  5. Red de seguridad (RawAudioJanitorWorker): audio sin procesar > 7 días se borra igual (EXPIRED);
  *     carpetas huérfanas sin fila en DB se borran.
  *  La Bóveda Familiar vive en otra carpeta (filesDir/vault/) y NUNCA pasa por este ciclo.
  */

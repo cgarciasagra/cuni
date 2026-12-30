@@ -39,6 +39,8 @@ object Assistant {
         if (com.memoriaos.work.FamilyAlert.isOk(text)) com.memoriaos.work.FamilyAlert.cancel(ctx)?.let { return QueryResult.Text(it) }
         // La hora y la fecha las sabe el teléfono: al instante y también sin internet.
         Clock.fast(text)?.let { AiBrain.remember(text, it); return QueryResult.Text(it) }
+        // Qué guarda y qué no: lo contesta el teléfono con los datos reales (la IA lo inventaba).
+        AboutMe.answer(ctx, text)?.let { AiBrain.remember(text, it); return QueryResult.Text(it) }
         // El cerebro de IA (como el asistente de Google). Sin internet: se avisa, no se responde a medias.
         if (allowAi && AiBrain.configured(ctx)) {
             if (!SttFactory.online(ctx)) return QueryResult.Text(AiBrain.OFFLINE)

@@ -61,8 +61,8 @@ private class Feature(
 )
 
 private val features = listOf(
-    Feature("Escucha sólo tus charlas",
-        "Cuni escucha en segundo plano y guarda únicamente las conversaciones en las que hablás vos. La TV, la música y las charlas ajenas se descartan. Siempre vas a ver una notificación mientras escucha.",
+    Feature("Recuerda lo que escucha",
+        "Cuni escucha en segundo plano y guarda todas tus charlas, también las cortas, cuando hablás solo y lo que hablás con ella. De la tele, los videos y las charlas de otros guarda una parte, sólo en texto y separada de lo tuyo. Siempre vas a ver una notificación mientras escucha.",
         res = R.drawable.ic_wave),
     Feature("“Recordame…” con tu voz",
         "Decilo en voz alta y listo: Cuni reconoce tu voz y lo anota en el momento. A la hora SUENA COMO UNA ALARMA (aunque el teléfono esté en silencio), enciende la pantalla con el motivo y te lo dice en voz alta. Tocás «Listo» o «Posponer 10 min». Si preferís sólo una notificación, se cambia en Ajustes.",

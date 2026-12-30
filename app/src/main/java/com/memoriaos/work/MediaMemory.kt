@@ -37,8 +37,10 @@ object MediaMemory {
     enum class Category(val label: String) { TALK("Conversaciones"), SELF("Hablando solo"), MEDIA("Tele, videos y música"), CUNI("Con Cuni") }
 
     /** Minutos de tele/video por día y por hora que se pasan a texto (el cupo gratis es para tus charlas). */
-    const val DAY_MIN = 90
+    const val DAY_MIN = 60
     const val HOUR_MIN = 15
+    /** Voces de personas que no se reconocieron: aparte de la tele y sin tope por hora (pueden ser charlas tuyas). */
+    const val VOICES_DAY_MIN = 90
 
     fun label(k: Heard) = when (k) {
         Heard.TV -> "Tele o video"; Heard.PHONE -> "Video en el celular"; Heard.MUSIC -> "Música"
@@ -205,6 +207,13 @@ object MediaMemory {
     }
 
     // ───────── Cupo ─────────
+    @Synchronized internal fun takeVoices(ctx: Context, min: Double, day: String = LocalDate.now().toString()): Boolean {
+        val p = ctx.getSharedPreferences("background_memory", Context.MODE_PRIVATE)
+        val d = if (p.getString("vDay", "") == day) p.getFloat("vMin", 0f) else 0f
+        if (d + min > VOICES_DAY_MIN) return false
+        p.edit().putString("vDay", day).putFloat("vMin", (d + min).toFloat()).apply()
+        return true
+    }
     /** ¿Entran [min] minutos más de tele? Cuenta por hora y por día. */
     @Synchronized internal fun take(ctx: Context, min: Double, now: LocalDateTime = LocalDateTime.now()): Boolean {
         val p = ctx.getSharedPreferences("background_memory", Context.MODE_PRIVATE)
@@ -230,7 +239,7 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
     private var lastAt = 0L
     @Volatile private var restUntil = 0L
 
-    init { ticker.scheduleWithFixedDelay({ runCatching { exec.execute { if (buf.isNotEmpty() && now() - lastAt > 20_000) flush() } } }, 20, 20, TimeUnit.SECONDS) }
+    init { ticker.scheduleWithFixedDelay({ runCatching { exec.execute { if (buf.isNotEmpty() && now() - lastAt > 20_000) flush(); retry() } } }, 20, 20, TimeUnit.SECONDS) }
 
     fun offer(seg: SpeechSegment, k: Heard) {
         val s = ctx.graph.settings
@@ -255,24 +264,61 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
             val text = if (k == Heard.MUSIC) null else transcribe(segs, k)
             // Una orden a Cuni no es algo de fondo; voces sueltas sin texto no dicen nada.
             if (text != null && (VoiceCommands.isOnlyWake(text) || VoiceCommands.parse(text, true) != null)) return
-            if (text == null && (k == Heard.SELF || k == Heard.VOICES)) return
             val name = if (k == Heard.VOICES && like.startsWith("OTHER|")) like.substringAfter('|') else ""
+            if (text == null && (k == Heard.SELF || k == Heard.VOICES)) { if (failed) keepForLater(segs, k, start, end, name); return }
             val id = runBlocking { MediaMemory.heard(ctx, k, start, end, text, name) }
             if (text != null) segs.forEach { s -> s.embedding?.let { ctx.graph.traces.add(id, s.startMs, s.endMs, it) } }
         }.onFailure { android.util.Log.w("Memorian", "fondo: ${it.message}") }
     }
 
-    private fun transcribe(segs: List<SpeechSegment>, k: Heard): String? {
+    // ── Sin internet (o la nube falló): lo que dijeron personas espera en el teléfono hasta un día y se pasa a texto después. ──
+    private val waiting = java.io.File(ctx.filesDir, "fondo_pendiente")
+    private class Later(val f: java.io.File, val k: Heard, val start: Long, val end: Long, val name: String)
+    private fun keepForLater(segs: List<SpeechSegment>, k: Heard, start: Long, end: Long, name: String) {
+        waiting.mkdirs()
+        val all = waiting.listFiles().orEmpty().sortedBy { it.name }
+        all.take((all.size - MAX_WAITING + 1).coerceAtLeast(0)).forEach { it.delete() }
+        val safe = java.net.URLEncoder.encode(name, "UTF-8").replace("_", "%5F")
+        val tmp = java.io.File(waiting, "$start.tmp")
+        java.io.DataOutputStream(tmp.outputStream().buffered()).use { o -> joined(segs).forEach { v -> o.writeShort((v * 32767f).toInt().coerceIn(-32768, 32767)) } }
+        tmp.renameTo(java.io.File(waiting, "${start}_${end}_${k.name}_$safe"))
+    }
+    /** Cuántas esperan (para mostrarlo y para las pruebas). */
+    fun waitingCount() = waiting.listFiles().orEmpty().count { !it.name.endsWith(".tmp") }
+    internal fun retry() {
+        waiting.listFiles().orEmpty().filter { !it.name.endsWith(".tmp") }
+            .sortedWith(compareBy({ "_SELF_" !in it.name }, { it.name })).take(4).forEach { f ->   // primero lo tuyo
+            val p = f.name.split("_", limit = 4)
+            val l = runCatching { Later(f, Heard.valueOf(p[2]), p[0].toLong(), p[1].toLong(), java.net.URLDecoder.decode(p[3], "UTF-8")) }.getOrNull()
+            if (l == null || now() - l.start > 86_400_000L) { f.delete(); return@forEach }
+            val b = java.nio.ByteBuffer.wrap(f.readBytes())
+            val text = transcribe(FloatArray(b.remaining() / 2) { b.short / 32768f }, l.k, l.name.isNotBlank())
+            if (text == null && failed) return
+            f.delete()
+            if (text != null && !VoiceCommands.isOnlyWake(text) && VoiceCommands.parse(text, true) == null)
+                runCatching { runBlocking { MediaMemory.place(ctx, l.k, SegmentLine(l.start, l.end, if (l.k == Heard.SELF) "Yo" else l.name.ifBlank { MediaMemory.label(l.k) }, text, null)) } }
+        }
+    }
+
+    private fun joined(segs: List<SpeechSegment>): FloatArray {
         val gap = FloatArray(3_200)
         val parts = segs.flatMap { listOf(it.samples, gap) }
-        val pcm = FloatArray(parts.sumOf { it.size }).also { o -> var i = 0; parts.forEach { a -> a.copyInto(o, i); i += a.size } }
+        return FloatArray(parts.sumOf { it.size }).also { o -> var i = 0; parts.forEach { a -> a.copyInto(o, i); i += a.size } }
+    }
+    /** El último intento no pudo hacerse (sin conexión o la nube falló): vale la pena probar de nuevo. */
+    private var failed = false
+    private fun transcribe(segs: List<SpeechSegment>, k: Heard) = transcribe(joined(segs), k, like.startsWith("OTHER|") || like == "parecida a la tuya")
+    private fun transcribe(pcm: FloatArray, k: Heard, known: Boolean): String? {
+        failed = false
         val min = pcm.size / 16_000.0 / 60.0
-        fakeStt?.let { return it(pcm)?.trim()?.takeIf { t -> t.isNotBlank() } }
+        fakeStt?.let { f -> return runCatching { f(pcm) }.onFailure { failed = true }.getOrNull()?.trim()?.takeIf { t -> t.isNotBlank() } }
         val g = ctx.graph
-        if (now() < restUntil || g.settings.sttEngine != "CLOUD" || !SttFactory.online(ctx)) return null
+        if (g.settings.sttEngine != "CLOUD") return null
+        if (now() < restUntil || !SttFactory.online(ctx)) { failed = true; return null }
         // La tele sólo con Wi-Fi y dentro del cupo; lo tuyo, siempre; una voz conocida o parecida a la tuya, también con datos.
-        val people = k == Heard.VOICES && (like.startsWith("OTHER|") || like == "parecida a la tuya")
-        if (k != Heard.SELF && ((!people && ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) || !MediaMemory.take(ctx, min))) return null
+        val people = k == Heard.VOICES && known
+        if (k != Heard.SELF && !people && ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) { failed = k == Heard.VOICES; return null }
+        if (k != Heard.SELF && !(if (k == Heard.VOICES) MediaMemory.takeVoices(ctx, min) else MediaMemory.take(ctx, min))) { failed = k == Heard.VOICES; return null }
         return runCatching {
             runBlocking {
                 val token = g.settings.cloudflareAccountId.takeIf { it.isNotBlank() }?.let { g.secrets.get(SttFactory.TOKEN_KEY) }
@@ -281,11 +327,11 @@ class BackgroundMemory(private val ctx: Context, private val now: () -> Long = S
                 else if (k == Heard.SELF && SttFactory.groqReady(g.settings, g.secrets)) GroqStt(g.secrets.get(SttFactory.GROQ_KEY).orEmpty(), onQuota = g.settings::setGroqRequests).transcribe(pcm)
                 else null
             }
-        }.onFailure { restUntil = now() + if ((it as? CloudflareStt.CloudSttException)?.quota == true) 3_600_000L else 60_000L }
+        }.onFailure { failed = true; restUntil = now() + if ((it as? CloudflareStt.CloudSttException)?.quota == true) 3_600_000L else 60_000L }
             .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
     }
 
     override fun close() { ticker.shutdownNow(); runCatching { exec.execute { flush() } }; exec.shutdown() }
 
-    companion object { const val BLOCK_MS = 25_000L }
+    companion object { const val BLOCK_MS = 25_000L; const val MAX_WAITING = 120 }
 }

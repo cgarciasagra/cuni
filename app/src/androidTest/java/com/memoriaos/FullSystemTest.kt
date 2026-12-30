@@ -1097,6 +1097,19 @@ class FullSystemTest {
         check("tele_se_encuentra", g.queryEngine.retrieve("¿qué pasa en Bariloche?").any { it.text.startsWith("[") && it.text.contains("Bariloche") })
         val tele = com.memoriaos.query.Assistant.answer(ctx, "¿Qué dijeron en la tele?").spokenText
         check("pregunta_por_la_tele", tele.contains("Bariloche"), tele)
+        // Sin internet, lo que dijeron personas espera y se pasa a texto después: no se pierde.
+        val late = com.memoriaos.work.BackgroundMemory(ctx); var online = false
+        late.fakeStt = { if (online) "El electricista viene el jueves a la mañana" else error("sin internet") }
+        val was = g.settings.rememberBackground; g.settings.rememberBackground = true
+        late.offer(com.memoriaos.audio.SpeechSegment(System.currentTimeMillis() - 5_000, System.currentTimeMillis() - 1_000, FloatArray(64_000) { 0.1f }, 0f, 0.9f, 0.1f, false, 0f), AudioFilterPipeline.Heard.VOICES)
+        val t1 = System.currentTimeMillis(); while (late.waitingCount() == 0 && System.currentTimeMillis() - t1 < 60_000) Thread.sleep(500)
+        val waited = late.waitingCount(); online = true
+        val t2 = System.currentTimeMillis(); while (late.waitingCount() > 0 && System.currentTimeMillis() - t2 < 60_000) Thread.sleep(500)
+        check("sin_internet_espera_y_no_se_pierde", waited == 1 && late.waitingCount() == 0 && g.queryEngine.retrieve("¿cuándo viene el electricista?").any { it.text.contains("electricista") }, "$waited")
+        late.close(); g.settings.rememberBackground = was
+        // Ella sabe qué guarda.
+        val about = com.memoriaos.query.Assistant.answer(ctx, "¿Guardás todas las conversaciones?").spokenText
+        check("sabe_que_guarda_todo", about.startsWith("Sí") && about.contains("charlas"), about)
         // Música, hablando solo y lo hablado con Cuni.
         val now = System.currentTimeMillis()
         val mus = M.heard(ctx, AudioFilterPipeline.Heard.MUSIC, now - 60_000, now - 30_000, null)

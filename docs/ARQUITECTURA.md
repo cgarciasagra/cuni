@@ -184,7 +184,7 @@ erDiagram
 | `SpeechToText` | `WhisperCppStt`, `SystemSpeechRecognizerStt` | Filtra las alucinaciones típicas de Whisper; devuelve "" con clips de menos de 0,5 s |
 | `Extractor` | `RuleBasedExtractor`, `LocalLlmExtractor` | Todo compromiso, fecha o hecho sale de una frase literal |
 | `ProcessEpisodeWorker` | WorkManager | 8 min por corrida y continuación si no termina; progreso por segmento; reintenta si la temperatura está en `≥ MODERATE` |
-| `RawAudioJanitorWorker` | WorkManager, diario | Completa borrados interrumpidos, expira lo que quedó atrasado más de 72 h, elimina huérfanos y re-encola trabajo perdido |
+| `RawAudioJanitorWorker` | WorkManager, diario | Completa borrados interrumpidos, expira lo que quedó atrasado más de 7 días, elimina huérfanos y re-encola trabajo perdido |
 | `ProactiveWorker` | WorkManager, cada 15 min | Máximo un aviso por reunión y dos resúmenes por día; nunca manda notificaciones vacías |
 
 ---
@@ -210,7 +210,7 @@ erDiagram
 3. **Commit:** el transcript y el resultado se guardan en Room en una sola transacción.
 4. **DISCARD:** se borran el audio y el transcript, sea cual sea la política. **KEEP:** el audio se borra según tu decisión (`audio_decision`: KEEP gana siempre, DELETE borra ya) o, si no decidiste, según la política.
 4b. **Tope de disco:** si el audio conservado pasa el 80% del tope, se libera primero lo más viejo **no fijado** hasta bajar al 60%. Nunca se tocan charlas marcadas "Conservar" ni audio todavía sin procesar.
-5. **Red de seguridad diaria:** si el proceso murió entre el commit y el borrado, el janitor lo completa. El audio que no se pudo procesar en 72 h `[ASSUMPTION]` se borra igual y el episodio queda como `EXPIRED`: se prioriza la privacidad sobre la completitud. Las carpetas huérfanas también se eliminan.
+5. **Red de seguridad diaria:** si el proceso murió entre el commit y el borrado, el janitor lo completa. El audio que no se pudo procesar en 7 días `[ASSUMPTION]` se borra igual y el episodio queda como `EXPIRED`: se prioriza la privacidad sobre la completitud. Las carpetas huérfanas también se eliminan.
 6. **Borrado total:** por persona (todas sus charlas, pendientes, hechos y audio; la Bóveda se conserva salvo que lo pidas explícitamente) o por rango de fechas.
 7. La **Bóveda Familiar** vive en `filesDir/vault/` y **nunca** pasa por este ciclo.
 
@@ -231,7 +231,7 @@ llmUsableNow() = existe llm.task
               && temperatura < MODERATE
 ```
 
-Si no se cumple, o si el LLM falla al cargar o devuelve JSON inválido, se usa `RuleBasedExtractor`. Con eso igual tenés personas, temas, acuerdos, pendientes en los dos sentidos con fecha y confianza, hechos durables, "¿dónde dejé…?", preguntas para retomar la charla y un resumen extractivo (frases reales, no generadas). Si tampoco hay modelo de Whisper o el equipo no es arm64, el STT pasa al reconocedor on-device del sistema (Android 13+). Si no hay ninguno de los dos, el episodio queda pendiente y expira a las 72 h.
+Si no se cumple, o si el LLM falla al cargar o devuelve JSON inválido, se usa `RuleBasedExtractor`. Con eso igual tenés personas, temas, acuerdos, pendientes en los dos sentidos con fecha y confianza, hechos durables, "¿dónde dejé…?", preguntas para retomar la charla y un resumen extractivo (frases reales, no generadas). Si tampoco hay modelo de Whisper o el equipo no es arm64, el STT pasa al reconocedor on-device del sistema (Android 13+). Si no hay ninguno de los dos, el episodio queda pendiente y expira a las 7 días.
 
 ---
 

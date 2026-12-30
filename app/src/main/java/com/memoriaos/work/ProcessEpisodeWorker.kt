@@ -186,7 +186,11 @@ class ProcessEpisodeWorker(ctx: Context, params: WorkerParameters) : CoroutineWo
         // "Grabar esta charla" lo pidió el usuario: se guarda siempre, sin filtro de relevancia.
         if (!isNote && !isForced) {
             val decision = RelevanceFilter.decide(lines, ownerMs, otherMs, lsMean, persons)
-            if (!decision.keep) { g.episodes.commitDiscard(id, decision.userReason); return Result.success() }
+            if (!decision.keep) {
+                // Era la tele: no es una charla tuya, pero tampoco se pierde.
+                if (g.settings.rememberBackground) segments.forEach { MediaMemory.place(applicationContext, com.memoriaos.audio.AudioFilterPipeline.Heard.TV, it.copy(wav = null)) }
+                g.episodes.commitDiscard(id, decision.userReason); return Result.success()
+            }
         }
         val extractor = if (g.profile.llmUsableNow(applicationContext, g.settings, g.models))
             LocalLlmExtractor(applicationContext, g.models.llm) else RuleBasedExtractor()

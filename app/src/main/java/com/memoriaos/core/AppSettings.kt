@@ -53,7 +53,7 @@ class AppSettings(context: Context) {
 
     /** Audio crudo sin transcribir más viejo que esto se borra igual (privacidad > completitud). */
     var maxBacklogHours: Int
-        get() = prefs.getInt("max_backlog_h", 72)
+        get() = prefs.getInt("max_backlog_h", 7 * 24)
         set(v) = prefs.edit().putInt("max_backlog_h", v).apply()
 
     var maxRawBytes: Long
