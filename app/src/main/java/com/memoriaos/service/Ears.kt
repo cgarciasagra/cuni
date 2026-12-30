@@ -54,7 +54,11 @@ class Ears(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val brain = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(3),
-        { r -> Thread(r, "cuni-oidos") }, ThreadPoolExecutor.DiscardOldestPolicy())
+        { r -> Thread(r, "cuni-oidos") }, { r, pool ->
+            // Demasiadas en espera: se deja la más vieja, y también se corta su reconocimiento (si no, seguía ocupando a los demás).
+            if (!pool.isShutdown) { (pool.queue.poll() as? Work)?.job?.cancel(); pool.execute(r) }
+        })
+    private inner class Work(val s: Said, val care: Care, val job: Deferred<Understanding.Heard?>) : Runnable { override fun run() = decide(s, care, job) }
 
     fun prewarm() { scope.launch { understanding.prewarm() } }
 
@@ -95,9 +99,9 @@ class Ears(
                 val care = careFor(said)
                 // Canción larga: no hay nada que entender.
                 if (e.turn.music >= 0.5f && e.turn.lengthMs > 6_000 && care != Care.TALKING) { d?.job?.cancel(); return }
-                if (care == Care.PASSING && (said.background || e.turn.lengthMs > 6_000) && (brain.activeCount > 0 || brain.queue.isNotEmpty())) { d?.job?.cancel(); trace?.invoke("ocupada: dejo pasar"); return }
+                if (care == Care.PASSING && (said.background || e.turn.lengthMs > 6_000 || !understanding.fast()) && (brain.activeCount > 0 || brain.queue.isNotEmpty())) { d?.job?.cancel(); trace?.invoke("ocupada: dejo pasar"); return }
                 val job = d ?: start(said, care)
-                brain.execute { decide(said, care, job.job) }
+                brain.execute(Work(said, care, job.job))
             }
         }
     }
