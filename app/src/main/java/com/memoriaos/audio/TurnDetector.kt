@@ -32,8 +32,8 @@ class TurnDetector(private val endMs: Int = 800, private val pauseMs: Int = 352,
         class End(turn: Turn) : Event(turn)
     }
 
-    /** "Recordame… (piensa)": lo dicho hasta ahora quedó a medias, se espera un poco más (hasta [HOLD_MS]). */
-    var hold: () -> Boolean = { false }
+    /** "Recordame… (piensa)": lo dicho hasta ahora quedó a medias. Cuánto silencio esperarle (hasta [HOLD_MS]). */
+    var hold: () -> Int = { 0 }
 
     private val pre = ArrayDeque<FloatArray>()
     private var frames: ArrayList<FloatArray>? = null
@@ -85,7 +85,7 @@ class TurnDetector(private val endMs: Int = 800, private val pauseMs: Int = 352,
         }
         val quiet = (i - last) * FRAME_MS
         val total = (i - from) * FRAME_MS
-        if (total >= maxMs || quiet >= HOLD_MS || quiet >= endMs && !hold()) {
+        if (total >= maxMs || quiet >= HOLD_MS || quiet >= endMs && quiet >= hold()) {
             frames = null
             if (total >= maxMs && quiet < pauseMs) smooth = 0f
             else for (k in maxOf(last + 1, cur.size - PRE_FRAMES) until cur.size) pre.addLast(cur[k])

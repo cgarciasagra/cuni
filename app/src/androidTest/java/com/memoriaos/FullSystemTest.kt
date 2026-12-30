@@ -972,7 +972,7 @@ class FullSystemTest {
         val cues = java.util.Collections.synchronizedList(mutableListOf<String>())
         val orders = java.util.Collections.synchronizedList(mutableListOf<String>())
         val d = com.memoriaos.service.Ears(ctx, onCommand = { t, _ -> orders += t }, onAction = { acts += it }, onUtterance = { t, _, directed -> if (directed) said += t else said += "(suelta) $t" })
-        d.say = { cues += it }
+        d.say = { cues += it }; d.question = { false }
         var talkUntil = 0L; d.inTalk = { it < talkUntil }
         var google: suspend () -> String? = { null }; var cloud: String? = null; var cloudCalls = 0
         d.understanding.fakeGoogle = { google() }
@@ -1004,15 +1004,15 @@ class FullSystemTest {
         clear(); n = 0; google = { if (++n == 1) "cuni recordame que" else "cuni recordame que mañana a las 5 llame a mamá" }; voice(1_200); quiet(1_100); voice(1_800); quiet(1_500)
         check("frase_a_medias_se_espera", orders.size == 1 && orders[0].contains("mamá"), "$orders ${log.entries.value.map { it.text }}")
         // «Cuni Cuni» → "¿Sí?"; lo que sigue es el pedido, de quien sea la voz y como lo diga.
-        clear(); google = { "cuni cuni" }; voice(900); quiet(1_000)
+        clear(); google = { "cuni cuni" }; voice(900); quiet(1_300)
         check("cuni_cuni_te_escucho", cues == listOf("¿Sí?") && acts.isEmpty() && d.awaiting, "$cues ${last()}")
         google = { "necesito saber si llueve" }; voice(1_500); quiet(1_500)
         check("despues_de_si_vale_cualquier_voz", ask() == listOf("Necesito saber si llueve") && !d.awaiting, "$acts")
         // Dijo «Cuni», esperó un segundo y siguió hablando: no se lo tapa con la voz.
-        clear(); google = { "cuni" }; cloud = null; voice(600); quiet(550); google = { "qué hora es" }; voice(1_500); quiet(1_200)
-        check("cuni_pausa_pedido", ask() == listOf("Qué hora es"), "$acts $cues")
+        clear(); n = 0; google = { if (++n == 1) "cuni" else "cuni qué hora es" }; voice(600); quiet(700); voice(1_500); quiet(1_200)
+        check("cuni_pausa_pedido", ask() == listOf("Qué hora es") && cues.isEmpty(), "$acts $cues")
         // No se entendió: lo pide UNA vez más y después se calla.
-        clear(); google = { "cuni" }; voice(600); quiet(1_000); google = { null }; voice(900); quiet(1_800); voice(900); quiet(1_800)
+        clear(); google = { "cuni" }; voice(600); quiet(1_300); google = { null }; voice(900); quiet(1_800); voice(900); quiet(1_800)
         check("pide_repetir_una_sola_vez", cues.size == 2 && cues[1].contains("repetís") && !d.awaiting, "$cues")
         // LA CHARLA SIGUE: contesta y lo que digas después no necesita «Cuni», aunque no se reconozca la voz.
         clear(); google = { "cuni quién fue san martín" }; voice(1_800); quiet(1_200)
@@ -1021,8 +1021,17 @@ class FullSystemTest {
         check("repregunta_sin_decir_cuni", ask().size == 1 && said == listOf("y dónde nació", "contame más"), "$acts $said")
         // La tele, más lejos, no se mete en la charla; una muletilla tampoco.
         said.clear(); google = { "y ahora el pronóstico del tiempo" }; voice(2_500, loud = 0.05f, tv = true); quiet(1_500)
-        google = { "ah bueno" }; google = { "ajá" }; voice(500); quiet(1_500)
+        google = { "bueno" }; voice(500); quiet(1_500)
         check("la_tele_no_se_mete", said.isEmpty() && acts.size == 1, "$said")
+        d.question = { true }; voice(500); quiet(1_500); d.question = { false }
+        check("bueno_contesta_una_pregunta", said == listOf("bueno"), "$said")
+        // Después del "¿Sí?" tampoco contesta la tele: se sigue esperando a la persona.
+        clear(); google = { "cuni" }; voice(600); quiet(1_300); google = { "y ahora los deportes" }; voice(1_800, loud = 0.05f, tv = true); quiet(1_200)
+        val waiting = acts.isEmpty() && d.awaiting; google = { "qué día es hoy" }; voice(1_200); quiet(1_200)
+        check("la_tele_no_contesta_por_vos", waiting && ask() == listOf("Qué día es hoy"), "$acts")
+        // Dos frases seguidas: la segunda dice «Cuni» mientras todavía se piensa la primera.
+        clear(); google = { kotlinx.coroutines.delay(2_500); "algo que no importa" }; voice(1_500); quiet(900); google = { "cuni qué hora es" }; voice(1_200); quiet(4_000)
+        check("no_se_pierde_por_estar_ocupada", ask() == listOf("Qué hora es"), "$acts ${log.entries.value.map { it.text }}")
         // Mejor versión: la nube corrige a Google y las dos viajan a la IA.
         clear(); google = { "cuni cuantos años tiene mesa" }; cloud = "Cuni, ¿cuántos años tiene Messi?"; voice(2_000); quiet(1_800)
         check("vale_la_version_mas_precisa", ask().singleOrNull()?.contains("Messi") == true && com.memoriaos.query.HeardAs.note(ask()[0]).contains("mesa"), "$acts")

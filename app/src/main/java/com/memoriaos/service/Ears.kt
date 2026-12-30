@@ -66,7 +66,11 @@ class Ears(
     /** ¿Hay alguien hablando ahora mismo? */
     @Volatile private var talkingNow = false
 
-    init { turns.hold = { draft?.text?.let(VoiceCommands::unfinished) == true } }
+    init { turns.hold = {
+        val t = draft?.text
+        // «Cuni…» y una pausa: casi siempre viene el pedido. Mejor un instante más que taparlo con el "¿Sí?".
+        if (t == null) 0 else if (VoiceCommands.isOnlyWake(t)) 1_300 else if (VoiceCommands.unfinished(t)) TurnDetector.HOLD_MS else 0
+    } }
 
     override fun onVoice(voice: VoiceInfo) { voices.addLast(voice); while (voices.size > 20) voices.removeFirst() }
 
@@ -91,7 +95,7 @@ class Ears(
                 val care = careFor(said)
                 // Canción larga: no hay nada que entender.
                 if (e.turn.music >= 0.5f && e.turn.lengthMs > 6_000 && care != Care.TALKING) { d?.job?.cancel(); return }
-                if (care == Care.PASSING && (brain.activeCount > 0 || brain.queue.isNotEmpty())) { d?.job?.cancel(); trace?.invoke("ocupada: dejo pasar"); return }
+                if (care == Care.PASSING && (said.background || e.turn.lengthMs > 6_000) && (brain.activeCount > 0 || brain.queue.isNotEmpty())) { d?.job?.cancel(); trace?.invoke("ocupada: dejo pasar"); return }
                 val job = d ?: start(said, care)
                 brain.execute { decide(said, care, job.job) }
             }
@@ -115,7 +119,7 @@ class Ears(
     }
 
     private fun careFor(s: Said) = when {
-        attentive(s.startWall) || (urgent() || inTalk(s.startWall)) && fromWhoWasTalking(s) -> Care.TALKING
+        (attentive(s.startWall) || urgent() || inTalk(s.startWall)) && fromWhoWasTalking(s) -> Care.TALKING
         s.turn.lengthMs <= 8_000 && !s.background && !amongPeople() && (s.trusted || s.sim >= 0.28f || s.unknown) -> Care.LIKELY
         else -> Care.PASSING
     }
@@ -149,7 +153,7 @@ class Ears(
 
     private fun decide(s: Said, care: Care, job: Deferred<Understanding.Heard?>) {
         val heard = runBlocking { runCatching { job.await() }.getOrNull() }
-        val asked = attentive(s.startWall)
+        val asked = attentive(s.startWall) && fromWhoWasTalking(s)   // la tele no contesta al "¿Sí?"
         val sttMs = System.currentTimeMillis() - s.heardWall
         fun log(t: String, outcome: String) = CommandLog.add(CommandLog.Entry(0, System.currentTimeMillis(), s.turn.lengthMs, s.sim, s.trusted, t,
             outcome + (heard?.let { " · ${it.engine}" + if (it.engine != "Google") GoogleStt.lastError?.let { e -> " (Google: $e)" }.orEmpty() else "" }.orEmpty()),
@@ -182,7 +186,7 @@ class Ears(
         // 3. Sigue la charla.
         if (urgent() || inTalk(s.startWall)) {
             if (fromWhoWasTalking(s)) {
-                if (ownEcho(s, text) || filler.matches(TextNorm.normalize(text).trim())) { trace?.invoke("muletilla o eco"); return }
+                if (ownEcho(s, text) || filler.matches(TextNorm.normalize(text).trim()) && !question()) { trace?.invoke("muletilla o eco"); return }
                 if (s.background) strangers++ else if (s.trusted) remember(s)
                 com.memoriaos.query.HeardAs.set(text, heard.others, addressed = false)
                 log(text, "Pregunta: $text (sigue la charla)")
@@ -209,6 +213,8 @@ class Ears(
         val t = words(text); val c = words(tts.lastText)
         return t.isNotEmpty() && t.size <= 3 && c.size >= t.size && c.takeLast(t.size) == t && t.none { it == "si" || it == "no" }
     }
+    /** ¿Lo último que dijo Cuni fue una pregunta? Entonces "bueno" u "ok" es una respuesta. */
+    @Volatile var question: () -> Boolean = { ctx.graph.tts.lastText.trimEnd().endsWith("?") }
     private fun words(t: String) = TextNorm.normalize(t).replace(Regex("[^a-z0-9ñ ]"), " ").trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
 
     private fun outcomeOf(c: VoiceCommands.Command) = when (c) {
