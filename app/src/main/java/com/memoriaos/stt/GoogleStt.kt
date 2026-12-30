@@ -106,47 +106,57 @@ object GoogleStt {
     }
 
     /** Texto de la frase, o null si no se pudo (y entonces se usa Whisper). */
-    suspend fun transcribe(ctx: Context, pcm16k: FloatArray, timeoutMs: Long = timeoutFor(pcm16k.size)): String? {
-        if (prepare(ctx) != State.READY || !usable()) return null
-        val lang = language ?: return null
+    suspend fun transcribe(ctx: Context, pcm16k: FloatArray, timeoutMs: Long = timeoutFor(pcm16k.size)): String? = versions(ctx, pcm16k, timeoutMs).firstOrNull()
+
+    /** Lo mismo, con las otras formas en que lo pudo haber entendido (la primera es la más probable). */
+    suspend fun versions(ctx: Context, pcm16k: FloatArray, timeoutMs: Long = timeoutFor(pcm16k.size)): List<String> {
+        if (prepare(ctx) != State.READY || !usable()) return emptyList()
+        val lang = language ?: return emptyList()
         // De a una: dos reconocimientos a la vez se rechazan entre sí.
         return busy.withLock {
             var answered = false
             val text = withTimeoutOrNull(timeoutMs) { recognize(ctx, pcm16k, lang).also { answered = true } }
             if (answered) timeouts = 0
             else if (++timeouts >= 2) { timeouts = 0; restUntil = System.currentTimeMillis() + 10 * 60_000L; lastError = "no contesta: descansa 10 minutos" }
-            text
+            text.orEmpty()
         }
     }
 
-    private suspend fun recognize(ctx: Context, pcm16k: FloatArray, lang: String): String? =
+    private suspend fun recognize(ctx: Context, pcm16k: FloatArray, lang: String): List<String> =
             withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine<String?> { cont ->
+                suspendCancellableCoroutine<List<String>> { cont ->
                     val pipe = ParcelFileDescriptor.createPipe()
                     val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
                     var ready = false
+                    val others = ArrayList<String>()
                     fun finish(text: String?) {
                         runCatching { r.destroy() }
                         runCatching { pipe[0].close() }
-                        if (cont.isActive) cont.resume(text?.trim()?.takeIf { it.isNotEmpty() })
+                        if (cont.isActive) cont.resume((listOfNotNull(text) + others).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4))
                     }
                     // Sesión "segmentada": el reconocedor NO corta en la primera pausa; entrega cada tramo y avisa al final.
                     // (Sin esto, una pausa después de "Cuni, …" dejaba sólo las primeras palabras.)
                     val parts = ArrayList<String>()
                     r.setRecognitionListener(object : RecognitionListener {
                         override fun onSegmentResults(segmentResults: Bundle) {
-                            segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { parts += it.trim() }
+                            val all = segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty().filter { it.isNotBlank() }
+                            val before = parts.joinToString(" ")
+                            others.clear(); all.drop(1).forEach { others += "$before $it".trim() }
+                            all.firstOrNull()?.let { parts += it.trim() }
                         }
                         override fun onEndOfSegmentedSession() = finish(parts.joinToString(" ").ifBlank { null })
                         override fun onResults(results: Bundle) {
-                            val t = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                            val all = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                            val t = all.firstOrNull()
+                            if (all.size > 1) { val before = parts.joinToString(" "); others.clear(); all.drop(1).forEach { others += "$before $it".trim() } }
                             finish((parts + listOfNotNull(t)).joinToString(" ").ifBlank { null })
                         }
                         override fun onError(error: Int) {
                             lastError = "reconocer: error $error"
                             // Idioma no instalado: queda marcado para pedir la descarga.
                             if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) state = State.NEEDS_DOWNLOAD
-                            finish(null)
+                            // Lo que ya había entendido antes del error vale.
+                            finish(parts.joinToString(" ").ifBlank { null })
                         }
                         override fun onReadyForSpeech(params: Bundle?) { ready = true; signalsReady = true; notReady = 0 }
                         override fun onBeginningOfSpeech() {}
@@ -160,7 +170,7 @@ object GoogleStt {
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
                         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4)
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                         putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)

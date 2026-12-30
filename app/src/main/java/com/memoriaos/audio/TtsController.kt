@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * TTS nativo con compuerta anti-eco:
  *  1. isSpeakingTTS se pone en true ANTES de llamar a speak() (cubre la latencia de arranque del motor).
- *  2. Al terminar (onDone/onStop/onError) se abre un cooldown de 2.5 s (cola de reverberación + latencia de buffer).
+ *  2. Al terminar (onDone/onStop/onError) se abre un cooldown corto (cola de reverberación): enseguida se vuelve a escuchar, para poder seguir la charla.
  *  3. Mientras isCaptureSuppressed() sea true, AudioFilterPipeline descarta frames y el segmento abierto.
  *  4. El texto hablado se guarda (AppSettings.pushTtsText) para un filtro textual posterior en el worker.
  * Además se pide foco de audio con ducking para bajar música de otras apps mientras habla.
@@ -48,7 +48,7 @@ class TtsController(context: Context, private val settings: AppSettings) : TextT
         tts.setAudioAttributes(attrs)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) { speaking.set(true) }
-            override fun onDone(utteranceId: String?) = finished()
+            override fun onDone(utteranceId: String?) { if (cueAfter) cue(); finished() }
             override fun onStop(utteranceId: String?, interrupted: Boolean) = finished()
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) = finished()
@@ -60,9 +60,11 @@ class TtsController(context: Context, private val settings: AppSettings) : TextT
     @Volatile private var nextCooldown = COOLDOWN_MS
 
     /** [cooldownMs]: cuánto se ignora el micrófono al terminar. Corto para avisos breves ("Te escucho"), así no se pierde lo que decís enseguida. */
-    fun speak(text: String, cooldownMs: Long = COOLDOWN_MS): Boolean {
+    fun speak(text: String, cooldownMs: Long = COOLDOWN_MS, thenListen: Boolean = false): Boolean {
         if (!ready || text.isBlank()) return false
         nextCooldown = cooldownMs
+        lastText = text
+        cueAfter = thenListen
         speaking.set(true)
         audioManager.requestAudioFocus(focusRequest)
         settings.pushTtsText(text)
@@ -70,6 +72,28 @@ class TtsController(context: Context, private val settings: AppSettings) : TextT
         if (rc != TextToSpeech.SUCCESS) finished()
         return rc == TextToSpeech.SUCCESS
     }
+
+    // "Tin" bajito al terminar de contestar: avisa que podés seguir hablando sin decir «Cuni». Suena mientras el micrófono todavía está en pausa.
+    @Volatile private var cueAfter = false
+    private fun cue() {
+        cueAfter = false
+        runCatching {
+            val rate = 22_050; val n = rate * 14 / 100
+            val pcm = ShortArray(n) { i ->
+                val t = i / rate.toDouble(); val fade = minOf(1.0, i / 150.0) * (1.0 - i / n.toDouble()).let { it * it }
+                ((kotlin.math.sin(2 * Math.PI * 988 * t) + 0.4 * kotlin.math.sin(2 * Math.PI * 1_976 * t)) * fade * 5_000).toInt().toShort()
+            }
+            val track = android.media.AudioTrack(attrs, android.media.AudioFormat.Builder().setSampleRate(rate)
+                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build(),
+                n * 2, android.media.AudioTrack.MODE_STATIC, AudioManager.AUDIO_SESSION_ID_GENERATE)
+            track.write(pcm, 0, n); track.play()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { track.release() } }, 700)
+        }
+    }
+
+    /** Lo último que dijo. */
+    @Volatile var lastText = ""
+        private set
 
     fun stop() { tts.stop(); finished() }
 
@@ -98,5 +122,5 @@ class TtsController(context: Context, private val settings: AppSettings) : TextT
         audioManager.abandonAudioFocusRequest(focusRequest)
     }
 
-    companion object { const val COOLDOWN_MS = 2_500L }
+    companion object { const val COOLDOWN_MS = 600L }
 }

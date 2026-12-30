@@ -110,7 +110,7 @@ private val features = listOf(
         listOf("Cuni, ¿qué me dijo Juan de los planos?", "Cuni, ¿qué hablamos con Laura?", "Compartir un audio de WhatsApp → Cuni"),
         res = R.drawable.ic_forum, actionLabel = "Activar", action = { showGuide.value = false; tab.value = "ajustes" }),
     Feature("“Cuni, …”: preguntale en voz alta",
-        "Empezá la frase con «Cuni» y te contesta en voz alta, sin tocar el teléfono. Si preguntás por una charla («¿qué hablamos con Juan ayer?»), te pregunta si querés un resumen o lo que dijo cada uno: respondés sin repetir «Cuni». También sabe cultura general («¿qué edad tiene…?», «¿quién es…?») buscando en Wikipedia: a internet sale sólo la pregunta, nunca tus charlas (se apaga en Ajustes).",
+        "Decí «Cuni» y tu pregunta: te contesta en voz alta, sin tocar el teléfono. Después de contestar suena un «tin» y te sigue escuchando: seguí la charla sin repetir «Cuni» («¿y dónde nació?»). Se termina sola si te quedás callado, o con «gracias». Si preguntás por una charla («¿qué hablamos con Juan ayer?»), te pregunta si querés un resumen o lo que dijo cada uno: respondés sin repetir «Cuni». También sabe cultura general («¿qué edad tiene…?», «¿quién es…?») buscando en Wikipedia: a internet sale sólo la pregunta, nunca tus charlas (se apaga en Ajustes).",
         listOf("Cuni, ¿qué hablamos con Juan ayer?", "Lo que dijo cada uno", "Cuni, ¿qué edad tiene Meryl Streep?", "Cuni, ¿quién es Ricardo Darín?", "Cuni, ¿qué tengo hoy?"),
         res = R.drawable.ic_wave),
     Feature("WhatsApp y mail por voz",

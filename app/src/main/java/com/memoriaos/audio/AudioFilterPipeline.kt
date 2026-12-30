@@ -95,23 +95,10 @@ class AudioFilterPipeline(
     private val sink: EpisodeSink,
     startWallMs: Long,
     private val onConversationActive: (Boolean) -> Unit,
-    /** Segmentos cortos de la voz del dueño, para detectar "recordame…" en el momento. */
-    private val onOwnerSegment: (SpeechSegment) -> Unit = {},
+    /** Los oídos de Cuni: reciben el mismo sonido, entero y sin cortes, y de quién parece cada voz. */
+    private val ears: SoundListener? = null,
 ) {
     @Volatile var config = PipelineConfig()
-    /**
-     * Frase CORTA que podría ser tuya pero no alcanza el umbral (en <2,5 s la huella de voz es poco segura):
-     * típicamente el "Cuni," de "Cuni, recordame…" separado por la pausa de la coma. El detector de órdenes
-     * la guarda como posible comienzo y sólo la usa si enseguida llega una frase que SÍ es tuya.
-     */
-    @Volatile var onPrefixCandidate: ((SpeechSegment) -> Unit)? = null
-    /**
-     * Con la palabra clave obligatoria, una frase que se PARECE a tu voz pero no llega al umbral (celular lejos,
-     * ruido, voz cansada) también se mira: sólo cuenta si empieza con «Cuni», que en una charla o en la tele no aparece.
-     */
-    @Volatile var wakeOnlyCandidates = false
-    /** Cuni acaba de decir "Te escucho": lo próximo que se diga es el pedido, sea de quien sea la voz. */
-    @Volatile var acceptAnyVoice: () -> Boolean = { false }
     /** Lo que NO va a las charlas: tele, video del celular, música, voces de fondo o vos hablando solo. */
     @Volatile var onBackground: ((SpeechSegment, Heard) -> Unit)? = null
     /** Las voces que le enseñaste con «¿Quién era?». */
@@ -127,14 +114,8 @@ class AudioFilterPipeline(
     /** Reloj del AUDIO (ms): avanza con cada cuadro procesado, no con el reloj de pared. */
     val audioClockMs: Long get() = now()
 
-    /** Inicio (ms) de la frase que se está escuchando ahora mismo, o null si hay silencio. */
-    val speakingSinceMs: Long? get() = if (open != null) openStartMs else null
-
-    /**
-     * Avisos en el momento: (true, inicio) al empezar una frase; (false, inicio) si esa frase NO va a llegar al
-     * detector de órdenes (corta, música, parlante o voz ajena). Así el detector sabe si tiene que esperarla.
-     */
-    @Volatile var speechEvents: ((opened: Boolean, startMs: Long) -> Unit)? = null
+    /** Hay una charla entre personas guardándose. */
+    val conversationOpen: Boolean get() = episodeId != null
 
     /** Diagnóstico (sólo pruebas): qué pasó con cada frase cerrada. */
     @Volatile var trace: ((String) -> Unit)? = null
@@ -192,6 +173,7 @@ class AudioFilterPipeline(
             stats.framesSuppressedTts++
             discardOpen()
             preRoll.clear()
+            ears?.onMuted()
             vad.reset()
             checkTimeouts(now)
             return
@@ -207,7 +189,6 @@ class AudioFilterPipeline(
                 open = preRoll.toMutableList()
                 openStartMs = now - preRoll.size * FRAME_MS
                 preRoll.clear()
-                speechEvents?.invoke(true, openStartMs)
                 silentFrames = 0; vadSum = p; musicSum = m; openCount = 1; openWithPhone = phonePlaying
             }
         } else {
@@ -217,33 +198,25 @@ class AudioFilterPipeline(
             silentFrames = if (p < cfg.vadEnd) silentFrames + 1 else 0
             if (silentFrames * FRAME_MS >= cfg.hangoverMs || cur.size * FRAME_MS >= cfg.maxSegmentMs) closeSegment(now)
         }
+        ears?.onSound(frame, p, m, now)   // después de cerrar la frase: así ya se sabe de quién parece
         checkTimeouts(now)
     }
 
     private var lastOwnerEndMs = Long.MIN_VALUE / 2
 
-    private fun discardOpen() { if (open != null) speechEvents?.invoke(false, openStartMs); open = null; silentFrames = 0 }
+    private fun discardOpen() { open = null; silentFrames = 0 }
 
     private fun closeSegment(now: Long) {
         val frames = open ?: return
         open = null
-        val startedAt = openStartMs
-        var offered = false
-        try { closeSegmentInner(frames, now) { offered = true } } finally { if (!offered) speechEvents?.invoke(false, startedAt) }
+        closeSegmentInner(frames, now)
     }
 
-    private fun closeSegmentInner(frames: MutableList<FloatArray>, now: Long, markOffered: () -> Unit) {
+    private fun closeSegmentInner(frames: MutableList<FloatArray>, now: Long) {
         val cfg = config
         val keep = (frames.size - maxOf(0, silentFrames - 2)).coerceAtLeast(0)
         if (keep * FRAME_MS < cfg.minSegmentMs) {
-            // "Cuni" dicho solo dura menos de medio segundo: no se guarda en la charla, pero el detector lo mira
-            // (sólo vale si dice la palabra clave). Antes se descartaba y "Cuni" sola no respondía nunca.
-            if (wakeOnlyCandidates && keep * FRAME_MS >= 280 && vadSum / openCount >= 0.5f) {
-                val short = FloatArray(keep * FRAME_SAMPLES)
-                for (i in 0 until keep) System.arraycopy(frames[i], 0, short, i * FRAME_SAMPLES, FRAME_SAMPLES)
-                val seg = SpeechSegment(openStartMs, openStartMs + keep * FRAME_MS, short, 0f, vadSum / openCount, 0f, false, 0f)
-                markOffered(); onOwnerSegment(seg)
-            } else trace?.invoke("corta ${keep * FRAME_MS}ms")
+            trace?.invoke("corta ${keep * FRAME_MS}ms")
             return
         }
         val samples = FloatArray(keep * FRAME_SAMPLES)
@@ -288,15 +261,8 @@ class AudioFilterPipeline(
         // en frases cortas la comparación de voz es poco confiable.
         val continuation = !isOwner && !foreignTaught && !background && seg.startMs - lastOwnerEndMs in 0..1_500 && seg.durationMs <= 4_000 && sim >= anchor.threshold - 0.15f
         trace?.invoke("frase ${seg.durationMs}ms sim=$sim owner=$isOwner cont=$continuation")
-        // Quien dice «Cuni» recibe respuesta, sea o no una voz reconocida: en una frase de un segundo no se puede saber de
-        // quién es. Tampoco alcanza con que "parezca la tele": si tu voz no se reconoce, varias preguntas seguidas tuyas también lo
-        // parecen. Con algo prendido sólo se dejan afuera las frases largas que no se parecen a tu voz (nadie pide algo así de largo).
-        val awaited = acceptAnyVoice()
-        val wakeOnly = !isOwner && !continuation && (wakeOnlyCandidates || awaited) && seg.durationMs in 280..8_000 &&
-            (awaited || seg.durationMs <= 4_500 || (!tvOn && !background && !openWithPhone) || sim >= anchor.threshold - 0.25f)
         seg.trusted = isOwner || continuation
-        if (((isOwner || continuation) && seg.durationMs in 500..10_000) || wakeOnly) { markOffered(); onOwnerSegment(seg) }
-        else if (!isOwner && seg.durationMs in 300..2_500 && sim >= anchor.threshold - 0.15f) onPrefixCandidate?.invoke(seg)
+        ears?.onVoice(VoiceInfo(seg.startMs, seg.endMs, seg.trusted, sim, openWithPhone || background || taught?.kind == VoiceKind.TV || tvOn && !nearOwnerVoice, vs.embedding))
         if (isOwner) lastOwnerEndMs = seg.endMs
         // Para GUARDAR sí importa: una voz de parlante que no es la tuya no entra en las charlas.
         if (!isOwner && !forced(now) && !nearOwnerVoice && !followsOwner && taught?.kind != VoiceKind.OTHER && ls >= cfg.loudspeakerRejectThreshold) {

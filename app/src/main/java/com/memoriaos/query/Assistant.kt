@@ -23,7 +23,7 @@ object Assistant {
     suspend fun answer(ctx: Context, text: String, allowAi: Boolean = true): QueryResult {
         val r = resolve(ctx, text, allowAi)
         // Lo que hablás con Cuni también se recuerda (menos la hora y los momentos difíciles).
-        if (allowAi && r !is QueryResult.Pending && Clock.fast(text) == null && !com.memoriaos.work.Companion.isCrisis(text) && com.memoriaos.work.CallHelper.parse(text) == null)
+        if (allowAi && r !is QueryResult.Pending && r.spokenText.isNotBlank() && Clock.fast(text) == null && !com.memoriaos.work.Companion.isCrisis(text) && com.memoriaos.work.CallHelper.parse(text) == null)
             runCatching { com.memoriaos.work.MediaMemory.talkedWithCuni(ctx, text, r.spokenText) }
         return r
     }
@@ -189,6 +189,8 @@ object VoiceAssistant {
 
     suspend fun ask(ctx: Context, question: String) {
         val g = ctx.graph
+        if (closes(question)) { endTalk(ctx, question); return }
+        thinkingSince = System.currentTimeMillis()
         // Una orden dicha en la charla sin «Cuni» ("recordame en 10 minutos…") la ejecutan las reglas del teléfono,
         // una sola vez y con la hora exacta que dijiste (no la reinterpreta la IA).
         when (val cmd = com.memoriaos.nlp.VoiceCommands.parse("Cuni, ${question.trim()}", true)) {
@@ -272,7 +274,7 @@ object VoiceAssistant {
             }
         }
         // La IA te hizo una pregunta, o Cuni acaba de responder: lo que digas sigue la charla sin repetir «Cuni».
-        if ((spokenAt < AiBrain.followUntil || inConversation(ctx, spokenAt)) && text.trim().length >= 2) { pending = null; ask(ctx, text); return true }
+        if (inTalk(ctx, spokenAt) && text.trim().length >= 2) { pending = null; ask(ctx, text); return true }
         if (com.memoriaos.work.Companion.active) {
             com.memoriaos.work.Companion.reply(ctx, text)?.let { reply(ctx, it); return true }
         }
@@ -289,9 +291,28 @@ object VoiceAssistant {
         return true
     }
 
-    /** Cuni hizo una pregunta y espera la respuesta: se acepta aunque no reconozca la voz. */
-    fun expectsReply(): Boolean = com.memoriaos.work.CallHelper.waiting || System.currentTimeMillis() < AiBrain.followUntil + 5_000 ||
-        pending?.let { System.currentTimeMillis() < it.second } == true
+    /**
+     * ¿Sigue abierta la charla para una frase que EMPEZÓ en [spokenAt]? Después de cada respuesta (y de cada pregunta de Cuni) se
+     * puede seguir hablando sin repetir «Cuni». Mientras piensa la respuesta no: sería contestar dos cosas a la vez.
+     */
+    fun inTalk(ctx: Context, spokenAt: Long): Boolean {
+        if (com.memoriaos.work.CallHelper.waiting) return true
+        if (spokenAt > thinkingSince && System.currentTimeMillis() - thinkingSince < 12_000) return false
+        return spokenAt < AiBrain.followUntil || pending?.let { spokenAt < it.second } == true || inConversation(ctx, spokenAt)
+    }
+    @Volatile private var thinkingSince = 0L
+
+    private val reClose = Regex("""(?:(?:no|bueno|listo|ok|dale|perfecto),? )?(?:(?:muchas |mil |muchisimas )?gracias|nada(?: mas)?|eso es todo|eso nada mas|chau|hasta luego|nos vemos|deja|dejalo|no hace falta|ya esta|listo)(?:,? (?:gracias|cuni|chau|nada mas))*""")
+    /** "Gracias", "nada más", "listo": terminó la charla. */
+    fun closes(text: String): Boolean = reClose.matches(TextNorm.normalize(text).replace(Regex("[^a-zñ, ]"), "").trim())
+    private fun endTalk(ctx: Context, text: String) {
+        // "Listo" mientras se guarda lo de una persona: termina eso.
+        if (ctx.graph.settings.activeCapture() != null && !TextNorm.normalize(text).contains("gracias")) kotlinx.coroutines.runBlocking { com.memoriaos.work.PersonCapture.stop(ctx, null, false) }
+        val bye = if (TextNorm.normalize(text).contains("gracias")) "De nada." else "Dale."
+        lastReply = bye; answeredAt = 0L; pending = null; thinkingSince = 0L; AiBrain.endTalk()
+        com.memoriaos.service.CommandLog.answered(bye, Assistant.PHONE)
+        ctx.graph.tts.speak(bye)
+    }
 
     enum class Choice { SUMMARY, EACH, NONE }
 
@@ -306,11 +327,11 @@ object VoiceAssistant {
     }
 
     /**
-     * Charla seguida (como el asistente de Google): después de CADA respuesta hay 15 s para seguir hablando sin decir «Cuni».
+     * Charla seguida (como el asistente de Google): después de CADA respuesta hay 12 s para seguir hablando sin decir «Cuni».
      * Se cuenta desde que Cuni terminó de hablar hasta que EMPEZASTE a decir lo siguiente (no hasta que se transcribió),
-     * así un teléfono lento no corta la charla. Si pasan 15 s callado, la charla termina sola.
+     * así un teléfono lento no corta la charla. Si pasan 12 s callado, la charla termina sola.
      */
-    const val CHAT_WINDOW_MS = 15_000L
+    const val CHAT_WINDOW_MS = 12_000L
     @Volatile private var answeredAt = 0L
     fun inConversation(ctx: Context, spokenAt: Long = System.currentTimeMillis()): Boolean {
         if (answeredAt == 0L) return false
@@ -320,15 +341,18 @@ object VoiceAssistant {
         return spokenAt - end < CHAT_WINDOW_MS && spokenAt > answeredAt - 2_000
     }
     /** Cuni acaba de decir algo (también la confirmación de un recordatorio): la charla sigue abierta. */
-    fun markAnswered() { answeredAt = System.currentTimeMillis() }
+    fun markAnswered() { answeredAt = System.currentTimeMillis(); thinkingSince = 0L }
 
     private fun reply(ctx: Context, text: String) {
+        thinkingSince = 0L
+        // La IA entendió que no le hablaban a ella: no dice nada (y no alarga la charla).
+        if (text.isBlank()) { com.memoriaos.service.CommandLog.answered("(no era para Cuni)", Assistant.source); return }
         lastReply = text
         answeredAt = System.currentTimeMillis()
         com.memoriaos.service.CommandLog.answered(text, Assistant.source)
         val g = ctx.graph
         // Se contesta en voz alta; la notificación queda sólo si no se pudo hablar (o si es larga para leerla con calma).
-        val spoken = g.tts.speak(text)
+        val spoken = g.tts.speak(text, thenListen = com.memoriaos.service.MemoryForegroundService.ui.value.running)
         if (!spoken || text.length > 260) Notifier.post(ctx, Notifier.CH_BRIEF, 4_300, "Cuni", text, tab = "inicio")
     }
 }

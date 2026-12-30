@@ -40,12 +40,14 @@ object AiBrain {
 
     const val OFFLINE = "No puedo responderte sin internet. Conectate y preguntame de nuevo."
 
-    data class Decision(val say: String?, val order: String?, val keepListening: Boolean)
+    data class Decision(val say: String?, val order: String?, val keepListening: Boolean, val ignore: Boolean = false)
+
+    fun endTalk() { followUntil = 0L }
 
     /** Sólo pregunta (no ejecuta nada ni toca la charla): se puede adelantar mientras se consulta Wikipedia. */
     suspend fun think(ctx: Context, text: String): String? {
         val before = if (System.currentTimeMillis() - lastTurn > 4 * 60_000L) emptyList() else ArrayList(history)
-        val turns = before + ("user" to "${buildContext(ctx, text)}\n\nLO QUE DICE AHORA: ${text.trim()}")
+        val turns = before + ("user" to "${buildContext(ctx, text)}\n\nLO QUE DICE AHORA: ${text.trim()}${HeardAs.note(text)}")
         return GeneralAnswer.chat(ctx, systemPrompt(ctx), turns, 260)
     }
 
@@ -59,6 +61,7 @@ object AiBrain {
         lastTurn = now
         val raw = (if (ahead != null) ahead.await() else think(ctx, text)) ?: run { lastProblem = "sin respuesta de la IA"; return null }
         val d = parse(raw) ?: Decision(raw.trim(), null, false)
+        if (d.ignore && !HeardAs.addressed(text)) { followUntil = 0L; return "" }
         history += "user" to text.trim()
         var reply = d.say?.trim().orEmpty()
         val repeated = !d.order.isNullOrBlank() && recentOrders.any { (t, o) -> now - t < 3 * 60_000L && TextNorm.jaccard(o, d.order) >= 0.7 }
@@ -101,7 +104,7 @@ object AiBrain {
         if (start < 0 || end <= start) return null
         val o = JSONObject(raw.substring(start, end + 1))
         Decision(o.optString("decir").takeIf { it.isNotBlank() }, o.optString("orden").takeIf { it.isNotBlank() && it != "null" },
-            o.optBoolean("seguir", false))
+            o.optBoolean("seguir", false), o.optBoolean("ignorar", false))
     }.getOrNull()
 
     // ───────── Lo que la IA necesita saber (sólo lo relacionado) ─────────
@@ -169,6 +172,9 @@ Además, Cuni guarda las charlas de la persona: más abajo te paso SÓLO los dat
 es sobre SU vida (lo que dijo, hizo, habló con alguien, sus pendientes); si no están, decí con naturalidad que no lo tenés guardado. Nunca inventes recuerdos de su vida.
 Lo que empieza con "[En la tele o un video]" o "[Voces de fondo]" lo ESCUCHÓ cerca, no lo dijo la persona ni se lo dijeron a ella: aclaralo al contestar.
 Es una charla: tené en cuenta lo que se dijo antes. Si te contesta "sí", "dale", "contame más", seguí con el tema anterior sin preguntar de nuevo.
+Lo que dice te llega escrito por un reconocedor de voz que a veces escribe mal una palabra. Entendé lo que QUISO decir por el sentido y por lo que venían
+hablando; si te paso otras versiones de la misma frase, usalas para acertar, y no comentes los errores. Si de verdad no alcanza para entender, no digas
+"no entendí" a secas: repetí lo que sí entendiste y preguntá sólo lo que falta ("¿A qué hora te lo recuerdo?"), con "seguir": true.
 Si el pedido es una ACCIÓN, no la hagas vos: devolvela en "orden" como UNA frase clara en castellano, SÓLO la acción de LO QUE DICE AHORA
 (las acciones de antes ya están hechas: nunca las repitas ni las vuelvas a nombrar). En "recordame" copiá el cuándo con sus mismas palabras
 ("en 10 minutos", "mañana a las 9", "a las 9 de la noche"), sin convertirlo a otra hora. Una de estas:
@@ -180,7 +186,7 @@ Si el pedido es una ACCIÓN, no la hagas vos: devolvela en "orden" como UNA fras
 Para preguntas de hora, fecha o clima usá los datos de abajo. Si te piden charlar o compañía, charlá con cariño, preguntá por su día,
 alentá el contacto con personas queridas; no sos psicóloga ni médica: no diagnosticás ni hablás de medicamentos o dosis.
 Si cuenta algo muy angustiante o de hacerse daño, respondé con calidez y sugerí llamar al 135 o a alguien de confianza.
-RESPONDÉ SIEMPRE con un solo JSON, sin nada más: {"decir": "<lo que Cuni dice>", "orden": "<frase de la acción o vacío>", "seguir": <true si le hiciste una pregunta y esperás respuesta, si no false>}
+RESPONDÉ SIEMPRE con un solo JSON, sin nada más: {"decir": "<lo que Cuni dice>", "orden": "<frase de la acción o vacío>", "seguir": <true si le hiciste una pregunta y esperás respuesta, si no false>, "ignorar": false}
 """.trimIndent()
     }
 }

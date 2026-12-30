@@ -47,7 +47,7 @@ Prioridad cuando aplican varias condiciones: `PRIVATE_MODE > THERMAL_THROTTLE > 
 ```mermaid
 flowchart TD
     MIC[AudioRecord 16 kHz mono<br/>VOICE_RECOGNITION + AEC si existe] --> F[Frame 32 ms]
-    F --> TTS{isSpeakingTTS<br/>o cooldown 2.5 s?}
+    F --> TTS{isSpeakingTTS<br/>o cooldown 0,6 s?}
     TTS -- sí --> DROP0[descartar frame<br/>+ segmento abierto]
     TTS -- no --> VAD[Capa 1a · Silero VAD v5]
     VAD --> SEG[Segmentador<br/>pre-roll 192 ms · hangover 320 ms · máx. 15 s]
@@ -356,7 +356,7 @@ La idea es que la memoria **te encuentre a vos** en el momento justo, en lugar d
 
 ## Órdenes, memoria de fondo, alarmas y ayuda (0.1.142)
 
-- **Órdenes:** quien dice «Cuni» recibe respuesta; el parecido de la voz sólo decide qué charlas se guardan. Reconoce Google en el teléfono y, si no contesta en 0,9 s, también la nube (Cloudflare, después Groq). Whisper local, sólo sin internet. Las frases sin «Cuni» que pueden ir a la nube tienen tope por minuto y por día.
+- **Órdenes y charla (reescrito en 0.1.151):** tres piezas. `audio/TurnDetector` decide cuándo alguien empezó y terminó de hablar sobre el audio entero (0,64 s previos, fin a los 0,8 s de silencio, hasta 2 s si la frase quedó a medias; lo que suena 13 dB más bajo que quien habla, como la tele, cuenta como silencio). `stt/Understanding` reconoce con Google en el teléfono y Whisper en la nube a la vez, y pasa a la IA las versiones distintas (`query/HeardAs`); la usan igual la escucha y el botón. `service/Ears` decide si era para Cuni: Dormida (hace falta «Cuni», de cualquier voz), Atenta (dijo sólo «Cuni»: "¿Sí?" y espera el pedido 12 s) y Charla (12 s después de cada respuesta no hace falta repetir el nombre). En la charla se ignora lo que suena mucho más bajo que quien venía hablando o viene de la tele, y la IA puede contestar "ignorar" si no le hablaban a ella. Sin saber si es para Cuni, lo que va a la nube tiene tope por minuto y por día y nunca durante una charla entre personas.
 - **Memoria de fondo (`MediaMemory`, `BackgroundMemory`):** tele, videos, música, voces de fondo y «hablando solo» van como episodios `MEDIA`; lo hablado con Cuni, como `CUNI`. Sólo texto, sin audio, sin crear personas ni pendientes. La tele se pasa a texto sólo con Wi-Fi, hasta 15 min por hora y 90 por día. Se apaga en Ajustes › Privacidad.
 - **Alarmas:** `setAlarmClock`; se reponen al abrir la app, al reiniciar, si cambia la hora y cada 15 min. Las perdidas con el teléfono apagado suenan al volver (12 h; rutinas, 3 h). Sin atender: repiten 2 veces. Si el volumen de alarma está muy bajo, sube al 60 % mientras suena.
 - **Ayuda:** «Cuni, ayuda» pregunta, acepta el sí o el no de cualquier voz y, si no hay respuesta en 12 s, llama a la persona de confianza. Al 911 nunca se llama sin un sí.

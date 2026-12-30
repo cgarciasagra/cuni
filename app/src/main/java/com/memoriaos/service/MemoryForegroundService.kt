@@ -280,20 +280,19 @@ class MemoryForegroundService : LifecycleService() {
         val anchor = OwnerVoiceAnchor.load(g.models.ownerAnchor) ?: throw IOException("Ancla de voz inválida: repetir enrolamiento")
         val pre = Pretranscriber(this) { signals.snapshot.value.charging }
         val recorder = EpisodeRecorder(g.episodes, { signals.snapshot.value.locationBucket }, onWritten = { pre.kick(it) })
-        val commands = VoiceCommandDetector(this, onCommand = { text, _ -> onVoiceCommand(text) }, onAction = { onVoiceAction(it) }, onUtteranceAt = { text, at ->
+        val ears = Ears(this, onCommand = { text, _ -> onVoiceCommand(text) }, onAction = { onVoiceAction(it) }, onUtterance = { text, at, directed ->
             lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
-                    com.memoriaos.query.VoiceAssistant.noteOwner(text, at)
                     com.memoriaos.work.FamilyAlert.ownerHeard(this@MemoryForegroundService)
+                    if (directed) { com.memoriaos.query.VoiceAssistant.onUtterance(this@MemoryForegroundService, text, at); return@runCatching }
+                    com.memoriaos.query.VoiceAssistant.noteOwner(text, at)
                     // "Tomé la pastilla" dicho de pasada: queda anotado con la hora (sin hablar ni notificar).
                     com.memoriaos.query.SelfReport.noteSilently(this@MemoryForegroundService, text)
-                    // ¿Respuesta a "¿Querés un resumen o lo que dijo cada uno?"?
-                    if (!com.memoriaos.query.VoiceAssistant.onUtterance(this@MemoryForegroundService, text, at))
-                        com.memoriaos.work.ContextTriggers.onOwnerUtterance(this@MemoryForegroundService, text)
-                }
+                    com.memoriaos.work.ContextTriggers.onOwnerUtterance(this@MemoryForegroundService, text)
+                }.onFailure { Log.e(TAG, "Frase", it) }
             }
         })
-        commands.prewarm()
+        ears.prewarm()
         val p = AudioFilterPipeline(
             vad, music, embedder, anchor, LoudspeakerDetector(),
             ttsSuppressed = { g.tts.isCaptureSuppressed() },
@@ -305,11 +304,11 @@ class MemoryForegroundService : LifecycleService() {
                     if (active) maybeAnnounce()
                 }
             },
-            onOwnerSegment = { commands.offer(it) },
+            ears = ears,
         )
-        p.wakeOnlyCandidates = g.settings.requireWakeWord
-        commands.expectsReply = { com.memoriaos.query.VoiceAssistant.expectsReply() }
-        p.acceptAnyVoice = { commands.awaiting }
+        ears.inTalk = { at -> com.memoriaos.query.VoiceAssistant.inTalk(this, at) }
+        ears.urgent = { com.memoriaos.work.CallHelper.waiting }
+        ears.amongPeople = { p.conversationOpen }
         p.learned = g.voices
         val media = com.memoriaos.work.BackgroundMemory(this)
         p.onBackground = { seg, kind -> media.offer(seg, kind) }
@@ -319,10 +318,6 @@ class MemoryForegroundService : LifecycleService() {
         }.getOrDefault(emptyList())
         val audioManager = getSystemService(android.media.AudioManager::class.java)
         var playTick = 0
-        commands.speakingSince = { p.speakingSinceMs }
-        commands.audioClock = { p.audioClockMs }
-        p.speechEvents = { opened, start -> commands.onSpeechEvent(opened, start) }
-        p.onPrefixCandidate = { commands.offerPrefix(it) }
         p.config = PipelineConfig.forState(machine.state, g.settings.consentMode == ConsentMode.OWNER_ONLY, g.settings.ownerWindowMin)
         p.forcedUntilWallMs = forcedUntil
         pipeline = p
@@ -348,7 +343,7 @@ class MemoryForegroundService : LifecycleService() {
             }
         } finally {
             p.flush()
-            commands.close()
+            ears.close()
             media.close()
             recorder.close()
             pre.close()
@@ -392,6 +387,7 @@ class MemoryForegroundService : LifecycleService() {
                         com.memoriaos.work.Notifier.post(this@MemoryForegroundService, com.memoriaos.work.Notifier.CH_BRIEF, 4_302, "Auto", msg)
                     }
                 }
+                if (cmd !is com.memoriaos.nlp.VoiceCommands.Command.Ask) com.memoriaos.query.VoiceAssistant.markAnswered()   // también después de una orden se puede seguir hablando
             }.onFailure { android.util.Log.e("Memorian", "Orden por voz falló", it) }
         }
     }

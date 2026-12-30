@@ -147,6 +147,41 @@ object VoiceCommands {
         return "Cuni, " + words.drop(1).joinToString(" ")
     }
 
+    private val wakeStrict = Regex("(?<![\\p{L}])$WAKE(?![\\p{L}])[,.:!?]*", RegexOption.IGNORE_CASE)
+    /** "Le conté a Cuni…", "eso de Cuni": hablan DE Cuni, no con ella. */
+    private val aboutHer = setOf("a", "de", "con", "la", "el", "para", "por", "que", "es", "llama", "llamado", "llamada", "sin", "y", "esta", "este")
+
+    /** La frase desde «Cuni» en adelante ("bueno, Cuni, ¿qué hora es?" → "Cuni, ¿qué hora es?"), o null si no la nombra. */
+    fun wakeForm(raw: String): String? {
+        val t = collapseWake(raw)
+        if (wakeStart.containsMatchIn(t)) return t
+        fuzzyVocative(t)?.let { return it }
+        firstWordWake(t)?.let { return it }
+        val m = wakeStrict.findAll(t).lastOrNull() ?: return null
+        val before = t.substring(0, m.range.first).trim().trimEnd(',', ' ')
+        val after = t.substring(m.range.last + 1).trim()
+        if (TextNorm.tokens(before).lastOrNull() in aboutHer) return null
+        if (after.any { it.isLetter() }) return "Cuni, $after"
+        // Al final: "¿qué hora es, Cuni?"
+        return if (TextNorm.tokens(before).size <= 14) "Cuni, $before" else "Cuni"
+    }
+    /** Lo que le dijeron a Cuni, sin el nombre. null = no la nombraron; "" = sólo el nombre. */
+    fun afterWake(raw: String): String? {
+        val t = wakeForm(raw) ?: return null
+        val m = wakeStart.find(t) ?: return null
+        return t.substring(m.range.last + 1).trim().trimStart(',', '.', ' ').takeIf { r -> r.any { it.isLetterOrDigit() } }.orEmpty()
+    }
+
+    private val dangling = setOf("que", "a", "al", "de", "del", "para", "por", "y", "o", "el", "la", "los", "las", "un", "una", "con", "en", "mi", "si", "porque",
+        "cuando", "donde", "como", "sobre", "diciendo", "recordame", "acordate", "acordame", "avisame", "anota", "anotame", "mandale", "decile", "poneme", "llama", "buscame", "contame", "decime", "explicame")
+    /** Quedó a medias ("Cuni, recordame que…"): todavía va a seguir hablando. */
+    fun unfinished(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.endsWith("?") || t.endsWith("!")) return false
+        val w = TextNorm.tokens(t)
+        return w.size >= 2 && w.last() in dangling || Regex("(?:mand|envi|escrib)\\p{L}*le (?:un|una) \\p{L}+ a \\p{L}+$").containsMatchIn(TextNorm.normalize(t).trimEnd('.', ' '))
+    }
+
     fun parse(raw: String, requireWake: Boolean = false): Command? {
         val text = collapseWake(raw).trimEnd('.', '!', '?').let { t -> if (wakeStart.containsMatchIn(t)) t else fuzzyVocative(t) ?: firstWordWake(t) ?: t }
         val hasWake = wakeAny.containsMatchIn(text) || wakeStart.containsMatchIn(text) || wakeEnd.containsMatchIn(text)

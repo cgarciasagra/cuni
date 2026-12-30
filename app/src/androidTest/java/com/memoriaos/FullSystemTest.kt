@@ -36,7 +36,7 @@ import com.memoriaos.nlp.TextNorm
 import com.memoriaos.nlp.SegmentLine
 import com.memoriaos.service.CaptureState
 import com.memoriaos.service.MemoryForegroundService
-import com.memoriaos.service.VoiceCommandDetector
+import com.memoriaos.service.Ears
 import com.memoriaos.ui.MainActivity
 import com.memoriaos.work.CalendarSync
 import com.memoriaos.work.ContextTriggers
@@ -112,11 +112,10 @@ class FullSystemTest {
         val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
         val recorder = EpisodeRecorder(g.episodes, { "home" })
         val cmdLatch = CountDownLatch(1)
-        val detector = VoiceCommandDetector(ctx, onCommand = { t, _ -> synchronized(commands) { commands += t }; cmdLatch.countDown() },
-            onUtterance = { t -> synchronized(utterances) { utterances += t } })
-        val p = AudioFilterPipeline(vad, music, emb, a, LoudspeakerDetector(), { false }, recorder, System.currentTimeMillis(), {}, { detector.offer(it) })
+        val detector = Ears(ctx, onCommand = { t, _ -> synchronized(commands) { commands += t }; cmdLatch.countDown() },
+            onUtterance = { t, _, _ -> synchronized(utterances) { utterances += t } })
+        val p = AudioFilterPipeline(vad, music, emb, a, LoudspeakerDetector(), { false }, recorder, System.currentTimeMillis(), {}, detector)
         p.config = PipelineConfig.forState(CaptureState.AMBIENT_WATCH, ownerOnly = false, ownerWindowMin = 2)
-        detector.speakingSince = { p.speakingSinceMs }; detector.audioClock = { p.audioClockMs }; p.speechEvents = { o, st -> detector.onSpeechEvent(o, st) }; p.onPrefixCandidate = { detector.offerPrefix(it) }
         fun feed(pcm: FloatArray) { val f = FloatArray(FRAME_SAMPLES); var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
         fun silence(sec: Int) = feed(FloatArray(sec * 16_000))
         val before = g.db.episodes().allIds().size
@@ -208,12 +207,10 @@ class FullSystemTest {
         val a = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
         val heard = mutableListOf<String>()
         val latch = CountDownLatch(2)
-        val detector = VoiceCommandDetector(ctx, onCommand = { t, _ -> synchronized(heard) { heard += "CMD:$t" }; latch.countDown() },
-            onUtterance = { t -> synchronized(heard) { heard += "UTT:$t" }; latch.countDown() })
+        val detector = Ears(ctx, onCommand = { t, _ -> synchronized(heard) { heard += "CMD:$t" }; latch.countDown() },
+            onUtterance = { t, _, _ -> synchronized(heard) { heard += "UTT:$t" }; latch.countDown() })
         val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false },
-            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, { detector.offer(it) })
-        detector.speakingSince = { p.speakingSinceMs }; detector.audioClock = { p.audioClockMs }
-        p.speechEvents = { o, st -> detector.onSpeechEvent(o, st) }; p.onPrefixCandidate = { detector.offerPrefix(it) }
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, detector)
         fun feed(pcm: FloatArray) { val f = FloatArray(FRAME_SAMPLES); var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
         feed(audio("sim/cmd_context.wav")); feed(FloatArray(32_000))
         feed(audio("sim/hola_juan.wav")); feed(FloatArray(32_000))
@@ -319,7 +316,7 @@ class FullSystemTest {
         val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
         val before = runBlocking { g.db.episodes().allIds().maxOrNull() ?: 0L }
         val recorder = EpisodeRecorder(g.episodes, { "home" })
-        val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false }, recorder, System.currentTimeMillis(), {}, {})
+        val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false }, recorder, System.currentTimeMillis(), {})
         p.config = PipelineConfig.forState(CaptureState.AMBIENT_WATCH, ownerOnly = false, ownerWindowMin = 2)
         p.forcedUntilWallMs = forcedUntil
         val f = FloatArray(FRAME_SAMPLES)
@@ -336,15 +333,13 @@ class FullSystemTest {
         val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
         val heard = mutableListOf<String>()
         val latch = CountDownLatch(1)
-        val detector = VoiceCommandDetector(ctx, onCommand = { t, _ -> synchronized(heard) { heard += "CMD:$t" }; latch.countDown() },
+        val detector = Ears(ctx, onCommand = { t, _ -> synchronized(heard) { heard += "CMD:$t" }; latch.countDown() },
             onAction = { c -> synchronized(actions) { actions += c }; synchronized(heard) { heard += "ACT:$c" } },
-            onUtterance = { t -> synchronized(heard) { heard += "UTT:$t" }; latch.countDown() })
+            onUtterance = { t, _, _ -> synchronized(heard) { heard += "UTT:$t" }; latch.countDown() })
         val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false },
-            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, { detector.offer(it) })
-        p.wakeOnlyCandidates = true
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, detector)
         p.trace = { t -> qa("INFO cascada[$file] $t") }
         detector.trace = { t -> qa("INFO detector[$file] $t") }
-        detector.speakingSince = { p.speakingSinceMs }; detector.audioClock = { p.audioClockMs }; p.speechEvents = { o, st -> detector.onSpeechEvent(o, st) }; p.onPrefixCandidate = { detector.offerPrefix(it) }
         val f = FloatArray(FRAME_SAMPLES)
         fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
         feed(FloatArray(8_000)); feed(audio(file)); feed(FloatArray(32_000)); p.flush()
@@ -910,7 +905,7 @@ class FullSystemTest {
                 override fun canAcceptMoreAudio() = true
             }
             vad.reset()
-            val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false }, sink, System.currentTimeMillis(), {}, {})
+            val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, a, LoudspeakerDetector(), { false }, sink, System.currentTimeMillis(), {})
             p.config = PipelineConfig.forState(CaptureState.AMBIENT_WATCH, ownerOnly = false, ownerWindowMin = 2)
             p.phonePlaying = phone
             val f = FloatArray(FRAME_SAMPLES)
@@ -953,41 +948,20 @@ class FullSystemTest {
         val G = com.memoriaos.stt.GoogleStt
         check("espera_segun_la_frase", G.timeoutFor(3 * 16_000) == 4_300L && G.timeoutFor(15 * 16_000) == 8_000L)
 
-        com.memoriaos.service.CommandLog.clear()
-        val acts = java.util.Collections.synchronizedList(mutableListOf<com.memoriaos.nlp.VoiceCommands.Command>())
-        val asked = java.util.Collections.synchronizedList(mutableListOf<Int>())
-        val d = VoiceCommandDetector(ctx, onCommand = { _, _ -> }, onAction = { acts += it })
-        val t0 = System.currentTimeMillis()
-        d.audioClock = { System.currentTimeMillis() - t0 }
-        // Reconocedor simulado: tarda 0,7 s y sólo entiende la pregunta si le llega la frase completa.
-        d.fakeGoogle = { pcm -> asked += pcm.size; kotlinx.coroutines.delay(700); if (pcm.size > 40_000) "Cuni, ¿qué hora es?" else "Cuni" }
-        fun piece(ms: Int): Long {
-            val end = System.currentTimeMillis() - t0 - 320
-            d.offer(com.memoriaos.audio.SpeechSegment(end - ms, end, FloatArray(ms * 16) { 0.3f }, 0f, 0.9f, 0.8f, true, 0.1f))
-            return end
-        }
-        piece(2_600)
-        kotlinx.coroutines.delay(4_000)
-        val one = com.memoriaos.service.CommandLog.entries.value.firstOrNull()
-        check("reconoce_mientras_espera", acts.size == 1 && asked.size == 1 && one != null && one.sttMs < 650 && one.waitMs in 700..1_800, "stt=${one?.sttMs} espera=${one?.waitMs} pedidos=$asked")
-        // Con una pausa en el medio ("Cuni, … ¿qué hora es?") se descarta el adelanto y vale la frase completa.
-        acts.clear(); asked.clear(); com.memoriaos.service.CommandLog.clear()
-        piece(700)
-        kotlinx.coroutines.delay(450)
-        val end = System.currentTimeMillis() - t0 - 100
-        d.offer(com.memoriaos.audio.SpeechSegment(end - 100, end, FloatArray(2_000 * 16) { 0.3f }, 0f, 0.9f, 0.8f, true, 0.1f))
-        kotlinx.coroutines.delay(4_500)
-        check("pausa_en_el_medio_no_corta", acts.size == 1 && com.memoriaos.service.CommandLog.entries.value.size == 1, "${acts.size} pedidos=$asked ${com.memoriaos.service.CommandLog.entries.value.map { it.text }}")
-        // «Cuni» sola contesta "Te escucho": nunca un pedido inventado (la hora).
-        acts.clear(); com.memoriaos.service.CommandLog.clear()
-        piece(600)
-        kotlinx.coroutines.delay(4_000)
-        val alone = com.memoriaos.service.CommandLog.entries.value.firstOrNull()
         val V = com.memoriaos.nlp.VoiceCommands
-        check("cuni_sola_no_dice_la_hora", acts.isEmpty() && alone?.outcome?.startsWith("Te escucho") == true &&
-            !V.plausible("Cuni, ¿qué hora es?", 600) && V.plausible("Cuni, ¿qué hora es?", 1_200), "${alone?.text} → ${alone?.outcome} $acts")
-        d.close()
-        com.memoriaos.service.CommandLog.clear()
+        check("no_inventa_frases_largas", !V.plausible("Cuni, ¿qué hora es?", 600) && V.plausible("Cuni, ¿qué hora es?", 1_200))
+        // La charla sigue sola después de cada respuesta, y "gracias" la termina.
+        val VA = com.memoriaos.query.VoiceAssistant
+        suspend fun hush() { val t = System.currentTimeMillis(); while (g.tts.isSpeaking && System.currentTimeMillis() - t < 20_000) kotlinx.coroutines.delay(100) }
+        VA.ask(ctx, "¿Qué hora es?"); hush()
+        val now = System.currentTimeMillis()
+        check("despues_de_contestar_sigue_escuchando", VA.inTalk(ctx, now + 800) && !VA.inTalk(ctx, now + 60_000))
+        val used = VA.onUtterance(ctx, "y qué día es hoy", System.currentTimeMillis())
+        check("repregunta_sin_nombre", used && VA.lastReply.orEmpty().contains("Hoy es", true), VA.lastReply)
+        hush()
+        val bye = VA.onUtterance(ctx, "no, gracias", System.currentTimeMillis()); hush()
+        check("gracias_termina_la_charla", bye && VA.lastReply == "De nada." && !VA.inTalk(ctx, System.currentTimeMillis() + 500), VA.lastReply)
+        check("no_confunde_un_pedido_con_chau", !VA.closes("gracias por avisarme que mañana llueve") && !VA.closes("no") && VA.closes("Listo, gracias."))
     }
 
     // ───────── 21g. Quien dice «Cuni» recibe respuesta, aunque su voz no se reconozca ─────────
@@ -995,40 +969,74 @@ class FullSystemTest {
         val log = com.memoriaos.service.CommandLog
         val acts = java.util.Collections.synchronizedList(mutableListOf<com.memoriaos.nlp.VoiceCommands.Command>())
         val said = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val d = VoiceCommandDetector(ctx, onCommand = { t, _ -> said += t }, onAction = { acts += it }, onUtterance = { said += it })
-        val t0 = System.currentTimeMillis()
-        d.audioClock = { System.currentTimeMillis() - t0 }
+        val cues = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val orders = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val d = com.memoriaos.service.Ears(ctx, onCommand = { t, _ -> orders += t }, onAction = { acts += it }, onUtterance = { t, _, directed -> if (directed) said += t else said += "(suelta) $t" })
+        d.say = { cues += it }
+        var talkUntil = 0L; d.inTalk = { it < talkUntil }
         var google: suspend () -> String? = { null }; var cloud: String? = null; var cloudCalls = 0
-        d.fakeGoogle = { google() }
-        d.fakeCloud = { cloudCalls++; kotlinx.coroutines.delay(400); cloud }
-        fun clear() { acts.clear(); said.clear(); log.clear(); cloudCalls = 0 }
-        fun ask() = acts.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Ask>()
-        fun piece(ms: Int, sim: Float, mine: Boolean = false) {
-            val end = System.currentTimeMillis() - t0 - 320
-            d.offer(com.memoriaos.audio.SpeechSegment(end - ms, end, FloatArray(ms * 16) { 0.3f }, 0f, 0.9f, sim, mine, 0.1f))
-        }
-        // Google no responde y la voz no se reconoce: lo entiende la nube, no el Whisper lento.
-        cloud = "Cuni, ¿qué hora es?"
-        piece(2_000, 0.10f); kotlinx.coroutines.delay(4_000)
-        val a = log.entries.value.firstOrNull()
-        check("voz_no_reconocida_recibe_respuesta", ask().size == 1 && a != null && a.outcome.contains("nube") && a.sttMs < 2_500, "$a")
+        d.understanding.fakeGoogle = { google() }
+        d.understanding.fakeCloud = { cloudCalls++; kotlinx.coroutines.delay(400); cloud }
+        fun clear() { acts.clear(); said.clear(); cues.clear(); orders.clear(); log.clear(); cloudCalls = 0; cloud = null; talkUntil = 0L }
+        fun ask() = acts.filterIsInstance<com.memoriaos.nlp.VoiceCommands.Command.Ask>().map { it.question }
+        // El micrófono, a velocidad real: cuadros de 32 ms.
+        var clock = 0L; val frame = FloatArray(512)
+        fun sound(ms: Int, loud: Float, speech: Float) { val n = ms / 32; val t0 = System.currentTimeMillis(); for (k in 1..n) { frame.fill(loud); clock += 32; d.onSound(frame, speech, 0f, clock)
+            val ahead = k * 32L - (System.currentTimeMillis() - t0); if (ahead > 0) Thread.sleep(ahead) } }
+        fun voice(ms: Int, sim: Float = 0.05f, mine: Boolean = false, loud: Float = 0.3f, tv: Boolean = false) { val from = clock; sound(ms, loud, 0.9f)
+            sound(320, 0.001f, 0.01f); d.onVoice(com.memoriaos.audio.VoiceInfo(from, from + ms, mine, sim, tv, null)) }
+        fun quiet(ms: Int) = sound(ms, 0.001f, 0.01f)
+        fun last() = log.entries.value.firstOrNull()
+
+        // La voz no se reconoce y Google no responde: contesta igual (lo entiende la nube).
+        cloud = "Cuni, ¿qué hora es?"; voice(2_000); quiet(1_800)
+        check("voz_no_reconocida_recibe_respuesta", ask() == listOf("Qué hora es") && last()!!.outcome.contains("nube") && last()!!.sttMs < 1_500, last())
         // Google colgado: no se lo espera.
-        clear(); google = { kotlinx.coroutines.delay(20_000); null }
-        piece(2_000, 0.33f); kotlinx.coroutines.delay(5_000)
-        val b = log.entries.value.firstOrNull()
-        check("google_colgado_no_demora", ask().size == 1 && b != null && b.sttMs < 2_500, "$b")
-        // «Cuni Cuni» → "Te escucho", y lo que sigue es el pedido, sea de quien sea la voz.
-        clear(); google = { "cuni cuni" }
-        piece(900, 0.05f); kotlinx.coroutines.delay(3_500)
-        val c = log.entries.value.firstOrNull()
-        check("cuni_cuni_te_escucho", c?.outcome?.startsWith("Te escucho") == true && acts.isEmpty() && d.awaiting, "$c")
-        clear(); google = { "qué hora es" }
-        piece(1_500, 0.05f); kotlinx.coroutines.delay(3_500)
-        check("despues_de_te_escucho_vale_cualquier_voz", ask().size == 1 && !d.awaiting, "$acts ${log.entries.value.firstOrNull()}")
+        clear(); google = { kotlinx.coroutines.delay(20_000); null }; cloud = "Cuni, ¿qué hora es?"; voice(2_000, 0.33f); quiet(2_500)
+        check("google_colgado_no_demora", ask().size == 1 && last()!!.sttMs < 1_800, last())
+        // Reconoce mientras espera si seguís hablando.
+        clear(); google = { kotlinx.coroutines.delay(400); "cuni qué hora es" }; voice(1_800, 0.4f); quiet(1_000)
+        check("reconoce_mientras_espera", ask().size == 1 && last()!!.sttMs < 250 && last()!!.waitMs in 700..1_000, last())
+        // Pausa en el medio: no se corta ni se contesta dos veces.
+        clear(); var n = 0; google = { if (++n == 1) "cuni" else "cuni qué hora es" }; voice(600); quiet(300); voice(1_200); quiet(1_200)
+        check("pausa_en_el_medio_no_corta", ask() == listOf("Qué hora es") && cues.isEmpty() && log.entries.value.size == 1, "$acts $cues")
+        // Una frase a medias se espera más.
+        clear(); n = 0; google = { if (++n == 1) "cuni recordame que" else "cuni recordame que mañana a las 5 llame a mamá" }; voice(1_200); quiet(1_100); voice(1_800); quiet(1_500)
+        check("frase_a_medias_se_espera", orders.size == 1 && orders[0].contains("mamá"), "$orders ${log.entries.value.map { it.text }}")
+        // «Cuni Cuni» → "¿Sí?"; lo que sigue es el pedido, de quien sea la voz y como lo diga.
+        clear(); google = { "cuni cuni" }; voice(900); quiet(1_000)
+        check("cuni_cuni_te_escucho", cues == listOf("¿Sí?") && acts.isEmpty() && d.awaiting, "$cues ${last()}")
+        google = { "necesito saber si llueve" }; voice(1_500); quiet(1_500)
+        check("despues_de_si_vale_cualquier_voz", ask() == listOf("Necesito saber si llueve") && !d.awaiting, "$acts")
+        // Dijo «Cuni», esperó un segundo y siguió hablando: no se lo tapa con la voz.
+        clear(); google = { "cuni" }; cloud = null; voice(600); quiet(550); google = { "qué hora es" }; voice(1_500); quiet(1_200)
+        check("cuni_pausa_pedido", ask() == listOf("Qué hora es"), "$acts $cues")
+        // No se entendió: lo pide UNA vez más y después se calla.
+        clear(); google = { "cuni" }; voice(600); quiet(1_000); google = { null }; voice(900); quiet(1_800); voice(900); quiet(1_800)
+        check("pide_repetir_una_sola_vez", cues.size == 2 && cues[1].contains("repetís") && !d.awaiting, "$cues")
+        // LA CHARLA SIGUE: contesta y lo que digas después no necesita «Cuni», aunque no se reconozca la voz.
+        clear(); google = { "cuni quién fue san martín" }; voice(1_800); quiet(1_200)
+        talkUntil = Long.MAX_VALUE; google = { "y dónde nació" }; voice(1_000); quiet(1_500)
+        google = { "contame más" }; voice(800); quiet(1_500)
+        check("repregunta_sin_decir_cuni", ask().size == 1 && said == listOf("y dónde nació", "contame más"), "$acts $said")
+        // La tele, más lejos, no se mete en la charla; una muletilla tampoco.
+        said.clear(); google = { "y ahora el pronóstico del tiempo" }; voice(2_500, loud = 0.05f, tv = true); quiet(1_500)
+        google = { "ah bueno" }; google = { "ajá" }; voice(500); quiet(1_500)
+        check("la_tele_no_se_mete", said.isEmpty() && acts.size == 1, "$said")
+        // Mejor versión: la nube corrige a Google y las dos viajan a la IA.
+        clear(); google = { "cuni cuantos años tiene mesa" }; cloud = "Cuni, ¿cuántos años tiene Messi?"; voice(2_000); quiet(1_800)
+        check("vale_la_version_mas_precisa", ask().singleOrNull()?.contains("Messi") == true && com.memoriaos.query.HeardAs.note(ask()[0]).contains("mesa"), "$acts")
+        // «Cuni» en cualquier parte de la frase; y si hablan DE Cuni, no contesta.
+        clear(); google = { "bueno a ver cuni qué día es hoy" }; voice(2_200); quiet(1_200)
+        check("cuni_en_el_medio", ask() == listOf("Qué día es hoy"), "$acts")
+        clear(); google = { "le estuve contando a cuni lo de ayer" }; voice(2_200); quiet(1_200)
+        check("hablan_de_cuni_no_contesta", acts.isEmpty() && cues.isEmpty(), "$acts $cues")
+        // La tele prendida sin parar y alguien cerca que habla encima.
+        clear(); google = { "cuni qué hora es" }; sound(4_000, 0.03f, 0.9f); sound(1_600, 0.4f, 0.9f); sound(1_300, 0.03f, 0.9f); quiet(300)
+        check("se_le_contesta_con_la_tele_prendida", ask() == listOf("Qué hora es") && last()!!.audioMs in 1_400..2_200, last())
         // Otra voz sin «Cuni»: ni responde ni guarda lo que dijo.
-        clear(); google = { "mirá lo que pasó ayer en la cancha" }
-        piece(2_500, 0.10f); kotlinx.coroutines.delay(3_500)
-        check("otra_voz_sin_cuni_nada", acts.isEmpty() && said.isEmpty() && cloudCalls == 0 && !d.awaiting && log.entries.value.none { it.text.contains("cancha") }, "$acts $said nube=$cloudCalls")
+        quiet(1_500); clear(); google = { "mirá lo que pasó ayer en la cancha" }; voice(2_500, 0.10f); quiet(1_500)
+        check("otra_voz_sin_cuni_nada", acts.isEmpty() && said.isEmpty() && cloudCalls == 0 && log.entries.value.none { it.text.contains("cancha") }, "$acts $said nube=$cloudCalls")
         d.close(); log.clear()
 
         // La cascada real con una huella que NO reconoce la voz: diez preguntas seguidas tienen que llegar todas
@@ -1036,14 +1044,23 @@ class FullSystemTest {
         val real = OwnerVoiceAnchor.load(g.models.ownerAnchor)!!
         val stranger = OwnerVoiceAnchor(SpeakerEmbedder.l2(FloatArray(real.embedding.size) { if (it % 2 == 0) 1f else -1f }), 0.52f)
         val vad = SileroVad(g.ortEnv, g.models.sileroVad); val emb = SpeakerEmbedder(g.ortEnv, g.models.speakerEmbedding)
-        val got = mutableListOf<Long>()
+        val got = mutableListOf<Long>(); val turns = com.memoriaos.audio.TurnDetector()
+        val listener = object : com.memoriaos.audio.SoundListener {
+            override fun onSound(frame: FloatArray, speech: Float, music: Float, nowMs: Long) { (turns.onFrame(frame, speech, music, nowMs) as? com.memoriaos.audio.TurnDetector.Event.End)?.let { got += it.turn.endMs } }
+        }
         val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, stranger, LoudspeakerDetector(), { false },
-            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, { got += it.endMs })
-        p.wakeOnlyCandidates = true
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, listener)
         val f = FloatArray(FRAME_SAMPLES)
         fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
         var reached = 0
         repeat(20) { val n = got.size; feed(audio("sim/cuni_hora.wav")); feed(FloatArray(24_000)); if (got.size > n) reached++ }
+        // Con la tele prendida atrás, se queda con quien habla cerca del teléfono.
+        val tv = audio("sim/tv_only.wav"); val near = audio("sim/cuni_hora.wav")
+        val mixed = FloatArray(tv.size) { tv[it] * 0.1f + (if (it - 80_000 in near.indices) near[it - 80_000] else 0f) }
+        val only = com.memoriaos.audio.TurnDetector(); val cutTurns = mutableListOf<com.memoriaos.audio.Turn>(); var at = 0L; vad.reset()
+        for (o in 0..mixed.size - FRAME_SAMPLES step FRAME_SAMPLES) { System.arraycopy(mixed, o, f, 0, FRAME_SAMPLES); at += 32
+            (only.onFrame(f, vad.probability(f), 0f, at) as? com.memoriaos.audio.TurnDetector.Event.End)?.let { cutTurns += it.turn } }
+        check("con_la_tele_prendida_separa_tu_frase", cutTurns.any { it.startMs in 4_700..5_300 && it.endMs in 6_300..7_100 }, cutTurns.map { "${it.startMs}-${it.endMs}" })
         p.flush(); vad.close(); emb.close()
         check("veinte_preguntas_seguidas_llegan", reached == 20 && p.stats.keptSegments == 0, "$reached de 20, tele=${p.stats.tvOn} guardadas=${p.stats.keptSegments}")
     }
@@ -1058,7 +1075,7 @@ class FullSystemTest {
         val bg = com.memoriaos.work.BackgroundMemory(ctx); bg.fakeStt = { "El noticiero dijo que mañana llueve en Bariloche y te llamo a las 9" }
         val ids0 = g.db.episodes().allIds().toSet()
         val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, OwnerVoiceAnchor.load(g.models.ownerAnchor)!!, LoudspeakerDetector(), { false },
-            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {}, {})
+            EpisodeRecorder(g.episodes, { "home" }), System.currentTimeMillis(), {})
         p.onBackground = { seg, k -> got += k; bg.offer(seg, k) }
         val f = FloatArray(FRAME_SAMPLES)
         fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }
@@ -1173,7 +1190,7 @@ class FullSystemTest {
                 override fun onConversationEnded(episodeId: Long, endedAtMs: Long, ownerPresent: Boolean, speechMs: Long) {}
                 override fun canAcceptMoreAudio() = true
             }
-            val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, stranger, LoudspeakerDetector(), { false }, sink, start, {}, {})
+            val p = AudioFilterPipeline(vad, HeuristicMusicDetector(), emb, stranger, LoudspeakerDetector(), { false }, sink, start, {})
             p.learned = g.voices
             p.onBackground = { seg, k -> bg.offer(seg, k) }
             fun feed(pcm: FloatArray) { var o = 0; while (o + FRAME_SAMPLES <= pcm.size) { System.arraycopy(pcm, o, f, 0, FRAME_SAMPLES); p.onFrame(f); o += FRAME_SAMPLES } }

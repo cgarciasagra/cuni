@@ -7,9 +7,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.service.quicksettings.TileService
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.RepeatMode
@@ -46,7 +43,6 @@ import androidx.core.content.ContextCompat
 import com.memoriaos.graph
 import kotlin.concurrent.thread
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import com.memoriaos.ui.theme.MemorianTheme
 import com.memoriaos.service.MemoryForegroundService
@@ -61,7 +57,6 @@ class ListenActivity : ComponentActivity() {
     private val status = mutableStateOf("Te escucho…")
     private val level = mutableStateOf(0f)
     private val answer = mutableStateOf<String?>(null)
-    private var recognizer: SpeechRecognizer? = null
     private var done = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,28 +112,30 @@ class ListenActivity : ComponentActivity() {
 
     private fun askAgain() { graph.tts.stop(); answer.value = null; heard.value = ""; retried = false; status.value = "Te escucho…"; start() }
 
-    /**
-     * Graba tu voz con el micrófono de Cuni (sin depender del reconocedor del sistema, que en algunos teléfonos falla
-     * apenas arranca) y la reconoce con lo mejor disponible: Cloudflare (Whisper grande) → Google del teléfono → Whisper.
-     */
-    private fun start() {
-        if (recording != null) return
-        status.value = "Te escucho…"
+    /** El mismo oído que la escucha continua: cuándo terminaste de hablar ([com.memoriaos.audio.TurnDetector]) y qué dijiste ([com.memoriaos.stt.Understanding]). */
+    private val understanding by lazy { com.memoriaos.stt.Understanding(this) }
+
+    /** [following]: Cuni ya contestó y te sigue escuchando por si querés agregar algo; si no decís nada, no insiste. */
+    private fun start(following: Boolean = false) {
+        if (recording != null || isFinishing) return
+        status.value = if (following) "Te sigo escuchando…" else "Te escucho…"
         recording = thread(name = "cuni-boton") {
-            val pcm = recordUntilSilence()
+            val turn = recordTurn()
             runOnUiThread { recording = null; level.value = 0f }
-            if (pcm == null) { runOnUiThread { retry() }; return@thread }
+            if (turn == null) { runOnUiThread { if (following) status.value = "Cuni" else retry() }; return@thread }
             runOnUiThread { status.value = "Pensando…" }
-            val text = kotlinx.coroutines.runBlocking { transcribe(pcm) }
+            val got = kotlinx.coroutines.runBlocking { runCatching { understanding.hear(turn.samples, turn.lengthMs, com.memoriaos.stt.Understanding.Care.TALKING) }.getOrNull() }
             runOnUiThread {
-                if (text.isNullOrBlank()) retry() else deliver(text)
+                if (isFinishing) return@runOnUiThread
+                if (got == null) { if (following) status.value = "Cuni" else retry() }
+                else { com.memoriaos.query.HeardAs.set(got.text, got.others, addressed = true); deliver(got.text) }
             }
         }
     }
 
-    /** Hasta 1,2 s de silencio después de hablar (o 12 s como máximo). null si no habló o no hubo micrófono. */
-    private fun recordUntilSilence(): FloatArray? {
-        val rate = 16_000
+    /** Lo que digas hasta que te quedes 1,1 s en silencio. null si no hablaste en 8 s o no hubo micrófono. */
+    private fun recordTurn(): com.memoriaos.audio.Turn? {
+        val rate = com.memoriaos.audio.SAMPLE_RATE
         val minBuf = android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
         var rec: android.media.AudioRecord? = null
         // El micrófono puede tardar un instante en liberarse de la escucha continua: se reintenta.
@@ -151,52 +148,25 @@ class ListenActivity : ComponentActivity() {
             }.onFailure { Thread.sleep(250) }
         }
         val r = rec ?: run { runOnUiThread { status.value = "No pude usar el micrófono" }; return null }
-        val frame = ShortArray(320)   // 20 ms
-        val out = ArrayList<Short>(rate * 12)
-        var noise = 0f; var frames = 0; var spoke = false; var silentMs = 0; var totalMs = 0
-        try {
-            while (!isFinishing && totalMs < 12_000) {
-                val n = r.read(frame, 0, frame.size)
-                if (n <= 0) continue
-                var sum = 0.0
-                for (k in 0 until n) { sum += frame[k] * frame[k].toDouble() }
-                val rms = kotlin.math.sqrt(sum / n).toFloat()
-                frames++; totalMs += 20
-                if (frames <= 10) { noise = (noise * (frames - 1) + rms) / frames; continue }   // 200 ms para medir el ruido
-                val speech = rms > maxOf(noise * 2.8f, 350f)
-                runOnUiThread { level.value = (rms / 4000f).coerceIn(0f, 1f) }
-                if (speech) { spoke = true; silentMs = 0 } else if (spoke) silentMs += 20
-                if (spoke) for (k in 0 until n) out += frame[k]
-                if (!spoke && totalMs > 7_000) break          // no dijo nada
-                if (spoke && silentMs >= 1_200) break         // terminó de hablar
-                if (!spoke) noise = noise * 0.95f + rms * 0.05f
-            }
-        } finally { runCatching { r.stop() }; r.release() }
-        if (!spoke || out.size < rate / 3) return null
-        return FloatArray(out.size) { out[it] / 32768f }
-    }
-
-    private suspend fun transcribe(pcm: FloatArray): String? {
         val g = graph
-        val audio = com.memoriaos.service.VoiceCommandDetector.normalizeGain(pcm)
-        // Google (en el teléfono) y Cloudflare a la vez: si la nube no llega en 3,5 s, vale lo que entendió Google.
-        val google = lifecycleScope.async { runCatching { com.memoriaos.stt.GoogleStt.transcribe(this@ListenActivity, audio) }.getOrNull() }
-        com.memoriaos.query.Gemini.warm(this)
-        val online = com.memoriaos.stt.SttFactory.online(this)
-        if (online && g.settings.cloudflareAccountId.isNotBlank()) {
-            g.secrets.get(com.memoriaos.stt.SttFactory.TOKEN_KEY)?.let { token ->
-                runCatching {
-                    kotlinx.coroutines.withTimeoutOrNull(if (com.memoriaos.stt.GoogleStt.usable()) 3_500 else 9_000) {
-                        com.memoriaos.stt.CloudflareStt(g.settings.cloudflareAccountId, token, com.memoriaos.service.VoiceCommandDetector.CLOUD_PROMPT, 9_000).transcribe(audio)
-                    }
-                }.getOrNull()?.trim()?.takeIf { it.isNotBlank() && !com.memoriaos.nlp.VoiceCommands.looksLikePromptEcho(it) &&
-                    com.memoriaos.nlp.VoiceCommands.plausible(it, audio.size / 16L) }?.let { google.cancel(); return it }
+        val vad = runCatching { g.models.installBundled(); com.memoriaos.audio.SileroVad(g.ortEnv, g.models.sileroVad) }.getOrNull()
+        val turns = com.memoriaos.audio.TurnDetector(endMs = 1_100)
+        val shorts = ShortArray(com.memoriaos.audio.FRAME_SAMPLES); val frame = FloatArray(shorts.size)
+        var ms = 0L; var tick = 0
+        try {
+            while (!isFinishing && (ms < 8_000 || turns.speaking || turns.open) && ms < 25_000) {
+                var off = 0
+                while (off < shorts.size) { val n = r.read(shorts, off, shorts.size - off); if (n < 0) return null; off += n }
+                var sum = 0.0
+                for (i in shorts.indices) { frame[i] = shorts[i] / 32768f; sum += frame[i] * frame[i].toDouble() }
+                ms += com.memoriaos.audio.FRAME_MS
+                val rms = kotlin.math.sqrt(sum / shorts.size).toFloat()
+                if (tick++ % 2 == 0) runOnUiThread { level.value = (rms * 8f).coerceIn(0f, 1f) }
+                val speech = vad?.probability(frame) ?: if (rms > 0.02f) 1f else 0f
+                (turns.onFrame(frame, speech, 0f, ms) as? com.memoriaos.audio.TurnDetector.Event.End)?.let { return it.turn }
             }
-        }
-        google.await()?.let { return it }
-        return runCatching {
-            com.memoriaos.stt.SttFactory.create(this, g.profile, g.models, g.settings, g.secrets)?.transcribe(audio)?.trim()
-        }.getOrNull()?.takeIf { it.isNotBlank() }
+        } finally { runCatching { r.stop() }; r.release(); vad?.close() }
+        return null
     }
 
     private var retried = false
@@ -217,6 +187,11 @@ class ListenActivity : ComponentActivity() {
             window.decorView.postDelayed({ start() }, 2_200)
             return
         }
+        if (com.memoriaos.query.VoiceAssistant.closes(text)) {
+            heard.value = "«$text»"; status.value = "Cuni"; answer.value = "¡De nada!"; graph.tts.speak("De nada.")
+            window.decorView.postDelayed({ if (!isFinishing) finishQuietly() }, 1_800)
+            return
+        }
         done = true
         heard.value = "«$text»"
         status.value = "Pensando…"
@@ -233,13 +208,12 @@ class ListenActivity : ComponentActivity() {
             status.value = "Cuni"
             answer.value = r.text
             if (r.speak && !graph.tts.speakAndWait(r.text)) status.value = "No pude hablar: revisá el volumen del teléfono"
-            // Si Cuni te hizo una pregunta, te escucha de nuevo sola (como el asistente de Google): no hace falta tocar nada.
-            else if (r.text.trimEnd().endsWith("?") && !isFinishing) { kotlinx.coroutines.delay(400); heard.value = ""; retried = false; status.value = "Te escucho…"; start() }
+            // Te sigue escuchando sola: no hace falta tocar nada para seguir la charla.
+            else if (!isFinishing) { kotlinx.coroutines.delay(350); heard.value = ""; retried = false; start(following = true) }
         }
     }
 
     private fun finishQuietly() {
-        recognizer?.destroy(); recognizer = null
         finish()
     }
 
@@ -249,7 +223,7 @@ class ListenActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        recognizer?.destroy(); recognizer = null
+        understanding.close()
         MemoryForegroundService.resumeAfterListening()
         super.onDestroy()
     }

@@ -217,10 +217,10 @@ class LogicTest {
         val V = com.memoriaos.nlp.VoiceCommands
         assertTrue(V.maybeWake("Memoria, ¿qué hora es?")); assertTrue(V.maybeWake("Mi moriax decime la hora")); assertFalse(V.maybeWake("Tengo memoria de elefante"))
         val quiet = FloatArray(1600) { if (it % 2 == 0) 0.05f else -0.05f }
-        val n = com.memoriaos.service.VoiceCommandDetector.normalizeGain(quiet)
+        val n = com.memoriaos.stt.Understanding.normalizeGain(quiet)
         assertEquals(0.5f, n[0], 0.01f)   // ×10 como máximo
         val loud = FloatArray(10) { 0.7f }
-        assertTrue(com.memoriaos.service.VoiceCommandDetector.normalizeGain(loud) === loud)
+        assertTrue(com.memoriaos.stt.Understanding.normalizeGain(loud) === loud)
     }
 
     @Test fun cuniWakeWord() {
@@ -335,5 +335,19 @@ class LogicTest {
             assertEquals(q, com.memoriaos.work.HelpWords.Reply.NO, H.reply(q))
         for (q in listOf("no estoy bien", "no sé")) assertEquals(q, com.memoriaos.work.HelpWords.Reply.UNCLEAR, H.reply(q))
         for (q in listOf("en el partido de ayer no hubo ningún gol", "el presidente dijo que sí iba a viajar mañana", "no sé qué va a pasar con el dólar")) assertNull(q, H.reply(q))
+    }
+
+    @Test fun loQueLeDicenACuni() {
+        val V = com.memoriaos.nlp.VoiceCommands
+        assertEquals("qué hora es", V.afterWake("bueno a ver cuni qué hora es"))
+        assertEquals("qué hora es", V.afterWake("coni qué hora es"))
+        assertEquals("¿qué hora es", V.afterWake("¿Qué hora es, Cuni?")?.lowercase())
+        assertEquals("", V.afterWake("Cuni."))
+        assertEquals(null, V.afterWake("le conté a Cuni lo del médico"))
+        assertEquals(null, V.afterWake("mirá lo que pasó en la cancha"))
+        assertTrue(V.unfinished("Cuni, recordame que"))
+        assertTrue(V.unfinished("Cuni, mandale un WhatsApp a Juan"))
+        assertTrue(!V.unfinished("Cuni, ¿qué hora es?"))
+        assertTrue(!V.unfinished("Cuni, recordame a las 5 llamar a mamá"))
     }
 }
