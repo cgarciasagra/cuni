@@ -87,7 +87,7 @@ object VoiceCommands {
     private val maybeWakeRe = Regex("""^\s*(?:(?:che|oye|ey|hey|dale)\s*,?\s+)?(?:memo\p{L}*|mi\s*mor\p{L}*|me\s+mor\p{L}*|nemor\p{L}*|[ck]u+n\p{L}{0,2}|[ck]oon\p{L}*|[gt]uni)\b""", RegexOption.IGNORE_CASE)
     fun maybeWake(text: String) = maybeWakeRe.containsMatchIn(text)
 
-    private val wakeSoundAlikes = setOf("cuni", "kuni", "cuny", "kuny", "coni", "cunni", "cumi", "kumi", "uni", "conmi", "cuñi", "cunis", "cooney", "cooni", "qni", "cuini", "puni", "tuni")
+    private val wakeSoundAlikes = setOf("cuni", "kuni", "cuny", "kuny", "coni", "cunni", "cumi", "kumi", "uni", "conmi", "cuñi", "cunis", "cooney", "cooni", "qni", "cuini", "puni", "tuni", "cone", "kone", "cony", "cune", "conny", "quni")
     /** Una frase de UNA palabra (o "con mi") que suena como "Cuni". Sólo se usa con frases muy cortas. */
     fun soundsLikeWake(text: String): Boolean {
         val w = TextNorm.normalize(text).replace(Regex("[^a-zñ ]"), "").trim()

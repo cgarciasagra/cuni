@@ -87,7 +87,7 @@ class Ears(
                 draft?.job?.cancel(); draft = null
                 val care = careFor(said)
                 // Se va reconociendo mientras se espera si seguís hablando. Lo que no parece un pedido espera al final.
-                if (care != Care.PASSING || e.turn.lengthMs <= 6_000) draft = start(said, care)
+                if ((care != Care.PASSING || e.turn.lengthMs <= 6_000) && understanding.fast()) draft = start(said, care)
             }
             is TurnDetector.Event.End -> {
                 val d = draft?.takeIf { it.endMs == e.turn.endMs }; if (d == null) draft?.job?.cancel()

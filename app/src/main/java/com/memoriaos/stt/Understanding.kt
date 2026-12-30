@@ -60,6 +60,9 @@ class Understanding(private val ctx: Context) : AutoCloseable {
     private fun mayGuess(speechMs: Long, care: Care) = speechMs <= 8_000 && (fakeCloud != null || ctx.graph.settings.sttEngine == "CLOUD") && cloudReady() && (if (care == Care.PASSING) strays else guesses).take()
     private fun googleOn() = fakeGoogle != null || GoogleStt.usable() || GoogleStt.state == GoogleStt.State.UNKNOWN
 
+    /** ¿Hay con qué entender rápido? Si sólo queda el Whisper del teléfono, no conviene ir adelantando: sería hacer el trabajo dos veces. */
+    fun fast() = googleOn() || cloudReady()
+
     /** null = no se entendió nada. */
     suspend fun hear(samples: FloatArray, speechMs: Long, care: Care): Heard? {
         val pcm = padShort(normalizeGain(samples))
