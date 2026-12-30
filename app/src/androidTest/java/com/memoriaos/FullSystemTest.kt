@@ -1196,7 +1196,7 @@ class FullSystemTest {
         com.memoriaos.query.Assistant.answer(ctx, "Ayuda")
         w = 0; while (C.pending != null && w < 40_000) { Thread.sleep(500); w += 500 }
         Thread.sleep(1_000)
-        check("al_911_nunca_sin_un_si", calls.size == 2 && C.lastSaid.contains("911"), "$calls ${C.lastSaid}")
+        check("al_911_nunca_sin_un_si", calls.size == 2 && C.lastSaid == "No te escuché. Tocá la pantalla para llamar al 911, o decime de nuevo: Cuni, ayuda.", "$calls ${C.lastSaid}")
         // "No puedo respirar" no es un no; cancelar y volver a pedir no adelanta la llamada.
         g.settings.trustedName = "Laura"; g.settings.trustedPhone = "1155550000"
         com.memoriaos.query.Assistant.answer(ctx, "me caí y no me puedo levantar")

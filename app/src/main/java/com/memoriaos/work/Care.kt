@@ -72,7 +72,7 @@ object CallHelper {
                 emergencyNotice(app, null, still.phone)
                 // Pediste el 911 y no contestaste: a tu persona de confianza sí se la puede llamar.
                 if (s.trustedPhone.isNotBlank()) s.trustedName.ifBlank { "tu persona de confianza" }.let { who -> place(app, Pending(who, s.trustedPhone, 0L, emergency = true, services = still.services), "No te escuché. Llamo a $who.") }
-                else say(app, "No te escuché. Tocá la pantalla para llamar ${to(still.phone)}, o decime de nuevo: Cuni, ayuda.")
+                else say(app, "No te escuché. Tocá la pantalla para llamar ${dialTo(still.phone)}, o decime de nuevo: Cuni, ayuda.")
             }
             else place(app, still, "No te escuché. Llamo a ${still.label}.")
         }
@@ -104,7 +104,7 @@ object CallHelper {
         if (t.emergency) {
             pending = (if (t.services) t.number else "911").let { Pending(HelpWords.EMERGENCY.getValue(it), it, until, true, t.services) }
             callIfNoAnswer(ctx, pending!!)
-            return if (t.services) "¿Llamo ${to(t.number)}?" else "No tengo una persona de confianza cargada. ¿Llamo al 911?"
+            return if (t.services) "¿Llamo ${dialTo(t.number)}?" else "No tengo una persona de confianza cargada. ¿Llamo al 911?"
         }
         val phone = MessageComposer.lookup(ctx, t.name!!)?.phone
             ?: return "No encontré a ${t.name} en tus contactos. Podés cargar una persona de confianza en Ajustes, en Cuidado."
@@ -124,7 +124,7 @@ object CallHelper {
             HelpWords.Reply.NO -> { pending = null; say(ctx, "Bueno, no llamo."); true }
             HelpWords.Reply.YES -> { pending = null; place(ctx, p); true }
             // No se sabe: se repite la pregunta y la espera sigue corriendo.
-            HelpWords.Reply.UNCLEAR -> { say(ctx, "¿Llamo ${if (p.phone in HelpWords.EMERGENCY) to(p.phone) else "a ${p.label}"}? Decime sí o no."); true }
+            HelpWords.Reply.UNCLEAR -> { say(ctx, "¿Llamo ${if (p.phone in HelpWords.EMERGENCY) dialTo(p.phone) else "a ${p.label}"}? Decime sí o no."); true }
             null -> false
         }
     }
@@ -156,7 +156,7 @@ object CallHelper {
         say(ctx, "No tengo permiso para llamar sola. Tocá la notificación para llamar a ${p.label}.$also")
     }
 
-    private fun to(number: String) = when (number) { "107" -> "a la ambulancia, al 107"; "100" -> "a los bomberos, al 100"; else -> "al 911" }
+    private fun dialTo(number: String) = when (number) { "107" -> "a la ambulancia, al 107"; "100" -> "a los bomberos, al 100"; else -> "al 911" }
     private fun ready(number: String) = "Te dejé el $number listo en la pantalla. Tocá el botón de llamar." + if (number == "107") " Si no contesta, llamá al 911." else ""
 
     /** Botones grandes para emergencias, siempre con el 911 como alternativa. */
